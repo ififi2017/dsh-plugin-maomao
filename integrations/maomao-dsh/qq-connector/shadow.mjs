@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { plainChatMarkdown } from '../message-markdown.mjs';
 import { GROUP_REPLY_MS } from './state.mjs';
+import { memberLabel } from '../member-labels.mjs';
 
 const CONTEXT_MS = 8 * 60_000;
 const FOLLOWUP_MS = 5 * 60_000;
@@ -112,7 +113,7 @@ export class PassiveShadow {
     state.peerJob = null;
     state.rows = state.rows.filter((row) => now - row.at <= CONTEXT_MS);
     const shown = displayText(envelope);
-    if (shown) state.rows.push({ at: now, role: 'user', speaker: digest(envelope.senderId),
+    if (shown) state.rows.push({ at: now, role: 'user', speaker: memberLabel(envelope.senderId, envelope.senderName),
       senderId: envelope.senderId, text: shown, messageId: envelope.messageId });
     state.rows = state.rows.slice(-30);
     if (state.pending) {
@@ -174,7 +175,7 @@ export class PassiveShadow {
     const version = state.version;
     const payload = () => Object.freeze({ mode, ...(aside ? { continues_talk_with_other: true } : {}), fresh_start: state.gap >= TOPIC_GAP_MS,
       recent_messages: this.contextFor(envelope),
-      current: { speaker: digest(envelope.senderId), text: oneLine(envelope.text),
+      current: { speaker: memberLabel(envelope.senderId, envelope.senderName), text: oneLine(envelope.text),
         ...(hasReferencedImage ? { recent_image_available: true } : {}) },
       seconds_since_cat_reply: state.botAt ? Math.floor((this.#clock() - state.botAt) / 1000) : null,
       recent_interjections: state.openers.length,

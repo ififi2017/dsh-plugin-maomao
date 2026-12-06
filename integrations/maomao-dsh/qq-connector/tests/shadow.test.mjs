@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import { normalizeInbound } from '../inbound.mjs';
 import { PassiveShadow } from '../shadow.mjs';
+import { memberTag } from '../../member-labels.mjs';
 
 function inbound(messageId, content, overrides = {}) {
   return normalizeInbound({ kind: 'group', rawEventType: 'GROUP_MESSAGE_CREATE',
@@ -179,7 +180,7 @@ test('after @-mentioning another member, the same person\'s next line without @ 
     const last = payloads.at(-1);
     assert.equal(last.mode, 'group_interjection');
     assert.equal(last.continues_talk_with_other, true);
-    assert.match(JSON.stringify(last.recent_messages), /@群友d123 笑死/, 'the earlier @ is shown as a member, not a raw id');
+    assert.match(JSON.stringify(last.recent_messages), new RegExp(`@${memberTag('friend123')} 笑死`), 'the earlier @ is shown as a member, not a raw id');
     now += 3 * 60_000;
     await shadow.observe(at('later', '你们在聊啥'));
     assert.equal(payloads.at(-1).continues_talk_with_other, undefined, 'minutes later it is a fresh line');
