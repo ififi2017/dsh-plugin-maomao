@@ -8,7 +8,8 @@ import { LearningRuntime } from './integrations/maomao-dsh/learning.mjs';
 import { PublicBrowser } from './integrations/maomao-dsh/browser-runtime.mjs';
 import { manageWeb } from './web-settings.mjs';
 import { ChannelPersonas } from './integrations/maomao-dsh/personas.mjs';
-import { DebugLog, LEVELS, installLog } from './integrations/maomao-dsh/debug-log.mjs';
+import { DebugLog, LEVELS, installLog, log } from './integrations/maomao-dsh/debug-log.mjs';
+import { BackupJobs, applyPendingImport, directoryRoots } from './integrations/maomao-dsh/backup.mjs';
 
 const channelStates = new Set(['ready', 'waiting', 'off']);
 const sharedMemoryStates = new Set(['off', 'active', 'waiting_channels', 'waiting_owner']);
@@ -40,9 +41,10 @@ function diagnostics(checks) {
 }
 
 class MaomaoPanel extends TypertRemoteService {
-  constructor(ctx, setup) {
+  constructor(ctx, setup, backups) {
     super(ctx, 'maomaoPanel');
     this.setup = setup;
+    this.backups = backups;
     for (const initialize of initializers) initialize.call(this);
   }
 
@@ -166,6 +168,12 @@ class MaomaoPanel extends TypertRemoteService {
     return { status: 'invalid' };
   }
 
+  // 备份与迁移：导出所有猫猫数据为 zip，或从 zip 还原。Owner-only.
+  backup(request) {
+    requireOwner(this.ctx);
+    return this.backups.request(request);
+  }
+
   stickers(request) {
     requireOwner(this.ctx);
     try { return manageStickers(request); } catch { return { status: 'failed' }; }
@@ -240,7 +248,7 @@ class MaomaoPanel extends TypertRemoteService {
 }
 
 // Register the JavaScript method with Typert's source-mode discovery.
-for (const name of ['status', 'pair', 'replyCheck', 'renameOwner', 'unbind', 'previewShare', 'channelSetup', 'qqDirectMessageSettings', 'qqPeerSettings', 'chatModel', 'mediaModel', 'embeddingIndex', 'memorySettings', 'privateGroups', 'stickers', 'diagnosticLogs', 'learning', 'personas', 'webSettings']) {
+for (const name of ['status', 'pair', 'replyCheck', 'renameOwner', 'unbind', 'previewShare', 'channelSetup', 'qqDirectMessageSettings', 'qqPeerSettings', 'chatModel', 'mediaModel', 'embeddingIndex', 'memorySettings', 'privateGroups', 'stickers', 'diagnosticLogs', 'learning', 'personas', 'webSettings', 'backup']) {
   Remote(MaomaoPanel.prototype[name], { name, addInitializer: (fn) => initializers.push(fn) });
 }
 
@@ -250,6 +258,9 @@ export function apply(ctx, config = {}) {
   ctx.provide('maomaoLog', debug);
   ctx.effect(() => () => debug.close());
   debug.write('info', 'plugin', '猫猫插件启动', { level: debug.level });
+  // A backup imported from the panel is swapped in before the stores below open their databases.
+  const roots = directoryRoots(ctx);
+  for (const name of ['maomao-learning', 'maomao-personas', 'maomao-desktop-memory']) applyPendingImport(name, roots[name], { log });
   const learning = new LearningRuntime(ctx);
   ctx.provide('maomaoLearning', learning);
   ctx.effect(() => () => learning.close());
@@ -261,5 +272,7 @@ export function apply(ctx, config = {}) {
   ctx.provide('maomaoPersonas', personas);
   ctx.effect(() => () => setup.stop());
   ctx.effect(() => () => personas.close());
-  new MaomaoPanel(ctx, setup);
+  const backups = new BackupJobs(ctx);
+  ctx.effect(() => () => backups.close());
+  new MaomaoPanel(ctx, setup, backups);
 }

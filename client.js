@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
       memory: ['记忆', '查看猫猫记住的内容，管理记忆范围与检索。'],
       activity: ['主动互动', '决定猫猫何时接话、何时主动来找你。'],
       diagnostics: ['诊断', '按渠道检查收件、模型处理、投递和媒体下载。'],
+      backup: ['备份与迁移', '把猫猫保存的所有内容导出成一个压缩包，在新的 DSH 里导入还原。'],
     };
     const draftDestination = (key) => key.startsWith('channels:peer:') ? { view: 'activity', activityTab: 'groups' }
       : key === 'memory:sharing' ? { view: 'activity', activityTab: 'sharing' }
@@ -1564,7 +1565,7 @@ window.__ModuleLoader__.load({
         !snapshot && h('p', { role: 'status', style: { margin: 0 } }, '正在读取状态…'),
         snapshot && h('div', { className: 'maomao-layout' },
           h('nav', { className: 'maomao-nav', 'aria-label': '猫猫面板设置' },
-            [['开始', ['home', 'channels']], ['管理', ['personas', 'models', 'memory']], ['运行', ['activity', 'diagnostics']]].map(([title, pages]) =>
+            [['开始', ['home', 'channels']], ['管理', ['personas', 'models', 'memory']], ['运行', ['activity', 'diagnostics', 'backup']]].map(([title, pages]) =>
               h('div', { key: title, className: 'maomao-nav-group' }, h('div', { className: 'maomao-nav-label' }, title),
                 pages.map(name => h('button', { key: name, type: 'button', className: view === name ? 'selected' : '',
                   'aria-pressed': view === name, onClick: () => go({ view: name }) }, panelPages[name][0],
@@ -1633,6 +1634,7 @@ window.__ModuleLoader__.load({
                     ['最近一次检查', last ? [results[last.status], timestamp(last.at)].join(' · ') : '尚无记录']] }),
                   h(MemorySettings, { invoke, onChange, drafts, section: 'sharing' }),
                   h(SharePreview, { invoke }))),
+            view === 'backup' && h(BackupView, { invoke }),
             view === 'diagnostics' && h(ReactFragment, null,
               h(Subnav, { label: '诊断渠道', value: diagnosticPlatform, options: [...platforms.map(key => [key, destinations[key]]), ['api', 'API 报错'], ['terminal', '终端']],
                 onChange: diagnosticPlatform => go({ diagnosticPlatform }) }),
@@ -1756,6 +1758,137 @@ window.__ModuleLoader__.load({
               h('span', { className: 'maomao-log-time' }, timestamp(row.at)), ' ', h('span', { className: 'maomao-log-source' }, `[${row.source}]`), ' ',
               h('strong', null, row.code), ' ', row.message,
               row.detail && h('details', null, h('summary', null, '详情'), h('pre', null, row.detail))))));
+    }
+
+    // 运行 → 备份与迁移. The archive moves through the panel connection in 1 MiB base64 chunks.
+    const backupDirectories = { 'maomao-learning': '自主学习', 'maomao-personas': '人设与会话分配',
+      'maomao-desktop-memory': '桌面会话记忆', 'maomao-private-ordinary': '私聊记忆、心情与表情库', 'maomao-qq': 'QQ 状态、记忆与表情库' };
+    const backupSettings = { 'maomao-dsh-models': '模型设置', 'maomao-dsh-panel': '联网与浏览器', 'maomao-dsh-private': '私聊渠道与绑定', 'maomao-dsh-qq': 'QQ 渠道与绑定' };
+    const backupErrors = { failed: '操作失败，请查看诊断 → 终端。', too_large: '数据超过 2 GB，无法打包。', expired: '传输已中断，请重新开始。',
+      invalid: '文件传输出错，请重试。', invalid_archive: '这不是有效的猫猫备份文件，或者文件已损坏。',
+      newer_version: '这个备份来自更新版本的猫猫插件，请先升级插件。', credentials_unavailable: '这台 DSH 没有可写入的凭据存储，取消勾选凭据后再试。' };
+    const formatSize = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    function toBase64(bytes) {
+      let text = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(text);
+    }
+    function fromBase64(text) {
+      const binary = atob(text);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+    function BackupView({ invoke }) {
+      const [pending, setPending] = useState([]);
+      const [withSecrets, setWithSecrets] = useState(false);
+      const [restoreSecrets, setRestoreSecrets] = useState(false);
+      const [busy, setBusy] = useState('');
+      const [exported, setExported] = useState(null);
+      const [upload, setUpload] = useState(null);
+      const [result, setResult] = useState(null);
+      const [error, setError] = useState('');
+      const [confirming, setConfirming] = useState(false);
+      const fileInput = useRef(null);
+      useEffect(() => {
+        const cancel = new AbortController();
+        invoke('backup', { request: { action: 'status' } }, cancel.signal)
+          .then(value => { if (!cancel.signal.aborted && value.status === 'ok') setPending(value.pending); }).catch(() => {});
+        return () => cancel.abort();
+      }, [invoke, result]);
+      async function exportBackup() {
+        setBusy('正在打包…'); setError(''); setExported(null);
+        try {
+          const ready = await invoke('backup', { request: { action: 'export', credentials: withSecrets } });
+          if (ready.status !== 'ready') { setError(backupErrors[ready.status] ?? backupErrors.failed); return; }
+          const parts = [];
+          for (let index = 0; index < ready.chunks; index += 1) {
+            setBusy(`正在下载… ${Math.round(index / ready.chunks * 100)}%`);
+            const chunk = await invoke('backup', { request: { action: 'download', id: ready.id, index } });
+            if (chunk.status !== 'ok') { setError(backupErrors[chunk.status] ?? backupErrors.failed); return; }
+            parts.push(fromBase64(chunk.data));
+          }
+          const url = URL.createObjectURL(new Blob(parts, { type: 'application/zip' }));
+          const anchor = document.createElement('a'); anchor.href = url; anchor.download = ready.filename; anchor.click();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          setExported(ready);
+        } catch { setError(backupErrors.failed); } finally { setBusy(''); }
+      }
+      async function chooseFile(file) {
+        if (!file) return;
+        setBusy('正在读取备份…'); setError(''); setUpload(null); setResult(null); setConfirming(false); setRestoreSecrets(false);
+        try {
+          const start = await invoke('backup', { request: { action: 'upload_start', size: file.size } });
+          if (start.status !== 'ok') { setError(backupErrors[start.status] ?? backupErrors.failed); return; }
+          const total = Math.ceil(file.size / start.chunk);
+          for (let index = 0; index < total; index += 1) {
+            setBusy(`正在上传… ${Math.round(index / total * 100)}%`);
+            const bytes = new Uint8Array(await file.slice(index * start.chunk, (index + 1) * start.chunk).arrayBuffer());
+            const sent = await invoke('backup', { request: { action: 'upload_chunk', id: start.id, index, data: toBase64(bytes) } });
+            if (sent.status !== 'ok') { setError(backupErrors[sent.status] ?? backupErrors.failed); return; }
+          }
+          setBusy('正在检查备份…');
+          const checked = await invoke('backup', { request: { action: 'upload_finish', id: start.id } });
+          if (checked.status !== 'ok') { setError(backupErrors[checked.status] ?? backupErrors.failed); return; }
+          setUpload({ id: start.id, name: file.name, size: file.size, summary: checked.summary });
+        } catch { setError(backupErrors.failed); } finally {
+          setBusy('');
+          if (fileInput.current) fileInput.current.value = '';
+        }
+      }
+      async function importBackup() {
+        if (!confirming) { setConfirming(true); return; }
+        setBusy('正在导入…'); setError('');
+        try {
+          const value = await invoke('backup', { request: { action: 'import', id: upload.id, confirm: true, credentials: restoreSecrets } });
+          if (value.status !== 'restart_required') { setError(backupErrors[value.status] ?? backupErrors.failed); return; }
+          setResult(value); setUpload(null);
+        } catch {
+          // Importing the panel's own settings reloads the panel, which can cut this call short.
+          setResult({ status: 'restart_required', directories: upload.summary.directories, settings: upload.summary.settings, missing: [], credentials: 0, interrupted: true });
+          setUpload(null);
+        } finally { setBusy(''); setConfirming(false); }
+      }
+      const summary = upload?.summary;
+      return h('div', { style: stackStyle },
+        pending.length > 0 && h('div', { role: 'status', style: { ...sectionStyle, borderColor: '#b8791f', background: 'rgba(224,154,30,.08)' } },
+          `有导入的数据等待还原（${pending.map(name => backupDirectories[name] ?? name).join('、')}）。请完全退出并重新打开 DSH。`),
+        h('section', { style: { ...sectionStyle, ...stackStyle } },
+          h('h3', { style: { margin: 0 } }, '导出备份'),
+          h('p', { style: mutedStyle }, '包含自主学习、人设、桌面 / 私聊 / QQ 的记忆与心情、表情库，以及猫猫在 DSH 中的各项设置。诊断日志和 DSH 自己的会话记录不在其中。'),
+          h('label', null, h('input', { type: 'checkbox', checked: withSecrets, disabled: !!busy, onChange: e => setWithSecrets(e.target.checked) }),
+            ' 同时导出 Bot 和服务凭据（Bot 密钥、Google / OpenAI / OpenRouter API Key）'),
+          withSecrets && h('p', { style: { ...mutedStyle, color: '#b8791f', opacity: 1 } }, '压缩包会以明文保存这些密钥。只在自己的设备之间传输，用完请删除。'),
+          h('div', { style: lineStyle }, button('导出压缩包', exportBackup, !!busy, 'primary')),
+          exported && h('p', { role: 'status', style: mutedStyle },
+            `已导出 ${exported.filename}（${formatSize(exported.size)}，${exported.files} 个文件${exported.credentials ? `，${exported.credentials} 项凭据` : ''}）。`)),
+        h('section', { style: { ...sectionStyle, ...stackStyle } },
+          h('h3', { style: { margin: 0 } }, '导入备份'),
+          h('p', { style: mutedStyle }, '导入会覆盖这台 DSH 上猫猫的同类数据，被替换的旧数据会移到 ~/.dsh/integrations/maomao-before-import-<时间>。导入后需要重新启动 DSH。'),
+          h('input', { ref: fileInput, type: 'file', accept: '.zip,application/zip', disabled: !!busy, style: { display: 'none' },
+            onChange: e => chooseFile(e.target.files?.[0]) }),
+          h('div', { style: lineStyle }, button('选择备份文件…', () => fileInput.current?.click(), !!busy)),
+          summary && h('div', { style: { ...sectionStyle, display: 'grid', gap: 6 } },
+            h('strong', null, upload.name),
+            h('span', { style: mutedStyle }, [summary.createdAt ? `导出于 ${timestamp(summary.createdAt)}` : null,
+              summary.plugin ? `插件 ${summary.plugin}` : null, formatSize(upload.size)].filter(Boolean).join(' · ')),
+            h('span', null, `数据：${summary.directories.map(name => backupDirectories[name] ?? name).join('、') || '无'}`),
+            h('span', null, `设置：${summary.settings.map(id => backupSettings[id] ?? id).join('、') || '无'}`),
+            summary.credentials > 0 && h('label', null, h('input', { type: 'checkbox', checked: restoreSecrets, disabled: !!busy,
+              onChange: e => setRestoreSecrets(e.target.checked) }), ` 同时还原 ${summary.credentials} 项凭据`),
+            h('p', { style: mutedStyle }, '导入后各聊天渠道会先保持断开，避免和旧的 DSH 同时连接同一个 Bot。停掉旧的之后，到「渠道与会话」重新连接。'),
+            h('div', { style: lineStyle },
+              button(confirming ? '确认覆盖并导入' : '导入', importBackup, !!busy, confirming ? 'confirmDestructive' : 'destructive'),
+              button('取消', () => { invoke('backup', { request: { action: 'cancel', id: upload.id } }).catch(() => {}); setUpload(null); setConfirming(false); }, !!busy))),
+          result && h('div', { role: 'status', style: { ...sectionStyle, borderColor: '#b8791f', background: 'rgba(224,154,30,.08)', display: 'grid', gap: 6 } },
+            h('strong', null, '导入完成，请完全退出并重新打开 DSH。'),
+            h('span', null, `重启后还原：${result.directories.map(name => backupDirectories[name] ?? name).join('、') || '无'}`),
+            result.settings.length > 0 && h('span', null, `已写入设置：${result.settings.map(id => backupSettings[id] ?? id).join('、')}`),
+            result.missing?.length > 0 && h('span', null, `这台 DSH 缺少这些配置条目，未写入：${result.missing.map(id => backupSettings[id] ?? id).join('、')}`),
+            result.credentials > 0 && h('span', null, `已还原 ${result.credentials} 项凭据。`),
+            result.interrupted && h('span', { style: mutedStyle }, '面板在导入时重新加载了，结果按备份内容显示。'))),
+        busy && h('p', { role: 'status', style: mutedStyle }, busy),
+        error && h('p', { role: 'alert', style: { margin: 0 } }, error));
     }
 
     function CatIcon({ size }) {

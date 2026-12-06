@@ -24,6 +24,7 @@ import { styleNudge } from '../humanlike.mjs';
 import { setTimeout as pause } from 'node:timers/promises';
 import { openStickerTools } from '../sticker-tools.mjs';
 import { apiError, log } from '../debug-log.mjs';
+import { applyPendingImport } from '../backup.mjs';
 import { chatWorkspace } from '../chat-workspace.mjs';
 import { TimeTags } from '../time-tags.mjs';
 import { cleanReply } from '../reply-cleanup.mjs';
@@ -1269,6 +1270,11 @@ function mount(ctx, config, secrets) {
 }
 
 export function apply(ctx, config = {}) {
+  // Swap in data imported from a backup before the ledger and memory open it.
+  if (!config.stateRoot) {
+    applyPendingImport('maomao-private-ordinary',
+      join(process.env.DSH_HOME ?? join(process.env.HOME ?? '', '.dsh'), 'integrations', 'maomao-private-ordinary'), { log });
+  }
   ctx.provide('maomaoPrivateSetup', Object.freeze({
     provisionFeishu,
     provisionTelegram,
