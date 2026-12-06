@@ -60,36 +60,51 @@ test('a backup carries every store and setting to a new DSH, which swaps them in
     'maomao-dsh-private': { enabled: true, telegram: { enabled: true, credentialRef: 'MAOMAO_PANEL_TELEGRAM_X', accountId: '1' }, bindings: [{ a: 1 }] },
     'maomao-dsh-qq': { enabled: true, credentialRef: 'MAOMAO_PANEL_QQ_Y', accountId: '2' },
     'maomao-dsh-models': { chat: { inherit: true } },
+    'llm-pi-ai': { providers: { google: { apiKeyEnv: 'GOOGLE_API_KEY' }, openai: { apiKeyEnv: 'OPENAI_API_KEY', apiKey: 'inline' },
+      anthropic: { apiKeyEnv: 'OTHER' } } },
   };
-  const ctx = fakeCtx(configs, { MAOMAO_PANEL_TELEGRAM_X: 'tg-secret', MAOMAO_OPENAI_API_KEY: 'sk-test', OTHER: 'no' });
+  const ctx = fakeCtx(configs, { MAOMAO_PANEL_TELEGRAM_X: 'tg-secret', MAOMAO_OPENAI_API_KEY: 'sk-test', GOOGLE_API_KEY: 'g-key', OTHER: 'no' });
 
   const plain = await createBackup(ctx, { home: source });
   assert.equal(plain.credentials, 0);
   const withSecrets = await createBackup(ctx, { home: source, credentials: true });
   db.close();
-  assert.equal(withSecrets.credentials, 2);
+  assert.equal(withSecrets.credentials, 3);
   assert.match(withSecrets.filename, /^maomao-backup-\d{12}\.zip$/);
 
   const backup = inspectBackup(withSecrets.archive);
   assert.deepEqual(backup.summary.directories.sort(), ['maomao-learning', 'maomao-private-ordinary', 'maomao-qq']);
-  assert.deepEqual(Object.keys(backup.credentials).sort(), ['MAOMAO_OPENAI_API_KEY', 'MAOMAO_PANEL_TELEGRAM_X']);
+  assert.deepEqual(Object.keys(backup.credentials).sort(), ['GOOGLE_API_KEY', 'MAOMAO_OPENAI_API_KEY', 'MAOMAO_PANEL_TELEGRAM_X']);
+  assert.deepEqual(backup.config['llm-pi-ai'], { providers: { google: { apiKeyEnv: 'GOOGLE_API_KEY' }, openai: { apiKeyEnv: 'OPENAI_API_KEY' } } },
+    'only the providers 猫猫 uses, without inline keys');
   assert.ok(!backup.data.some(({ path }) => path[0] === 'gateway'), 'machine-bound QQ gateway session stays behind');
 
   const target = home(t);
   const targetRoots = directoryRoots({ get: () => undefined }, target);
   mkdirSync(targetRoots['maomao-qq'], { recursive: true });
   writeFileSync(join(targetRoots['maomao-qq'], 'state.json'), '{"old":true}');
-  const newCtx = fakeCtx({ 'maomao-dsh-private': {}, 'maomao-dsh-qq': {} });
+  // Without the keys, channels come back disconnected: their bot secrets are not on this DSH.
+  const bare = fakeCtx({ 'maomao-dsh-private': {}, 'maomao-dsh-qq': {} });
+  const plainResult = await applyBackup(bare, backup, { home: home(t) });
+  assert.equal(plainResult.channels, 'disconnected');
+  assert.equal(bare.get('configEditor').entries()[0].options.config.telegram.enabled, false);
+  assert.equal(bare.get('configEditor').entries()[1].options.config.enabled, false);
+
+  const newCtx = fakeCtx({ 'llm-pi-ai': { providers: { deepseek: { apiKeyEnv: 'DEEPSEEK_API_KEY' } } }, 'maomao-dsh-private': {}, 'maomao-dsh-qq': {} });
   const result = await applyBackup(newCtx, backup, { home: target, credentials: true });
-  assert.deepEqual(result.settings, ['maomao-dsh-private', 'maomao-dsh-qq']);
+  assert.deepEqual(result.settings, ['llm-pi-ai', 'maomao-dsh-private', 'maomao-dsh-qq']);
   assert.deepEqual(result.missing, ['maomao-dsh-models']);
-  assert.equal(result.credentials, 2);
+  assert.equal(result.credentials, 3);
+  assert.equal(result.channels, 'kept');
   assert.equal(newCtx.vault.get('MAOMAO_PANEL_TELEGRAM_X'), 'tg-secret');
-  const [privateEntry, qqEntry] = newCtx.get('configEditor').entries();
-  assert.equal(privateEntry.options.config.telegram.enabled, false, 'channels come back disconnected');
+  assert.equal(newCtx.vault.get('GOOGLE_API_KEY'), 'g-key');
+  assert.equal(newCtx.vault.has('OTHER'), false);
+  const [llmEntry, privateEntry, qqEntry] = newCtx.get('configEditor').entries();
+  assert.deepEqual(Object.keys(llmEntry.options.config.providers).sort(), ['deepseek', 'google', 'openai'], 'providers are merged');
+  assert.equal(privateEntry.options.config.telegram.enabled, true, 'with the keys restored, channels keep their state');
   assert.equal(privateEntry.options.config.telegram.credentialRef, 'MAOMAO_PANEL_TELEGRAM_X');
   assert.deepEqual(privateEntry.options.config.bindings, [{ a: 1 }]);
-  assert.equal(qqEntry.options.config.enabled, false);
+  assert.equal(qqEntry.options.config.enabled, true);
 
   // Nothing is replaced until each plugin starts again.
   assert.equal(readFileSync(join(targetRoots['maomao-qq'], 'state.json'), 'utf8'), '{"old":true}');

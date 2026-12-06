@@ -28,8 +28,13 @@ export const DIRECTORIES = ['maomao-learning', 'maomao-personas', 'maomao-deskto
 // 和这台机器、这次登录绑定的状态：QQ 网关续连会话、微信同步游标。换机器后无效，留着反而会出错。
 const SKIP = { 'maomao-qq': ['gateway'], 'maomao-private-ordinary': ['weixin'] };
 const CONFIG_ENTRIES = ['maomao-dsh-models', 'maomao-dsh-panel', 'maomao-dsh-private', 'maomao-dsh-qq'];
+// 猫猫读的 Key：插件专用的 MAOMAO_*，以及 DSH 里通用的服务 Key（模型、识图、生图、向量检索都会用到）。
 const MEDIA_CREDENTIALS = ['MAOMAO_GOOGLE_API_KEY', 'MAOMAO_OPENAI_API_KEY', 'MAOMAO_OPENROUTER_API_KEY'];
-const credentialName = /^MAOMAO_[A-Z0-9_]{1,120}$/;
+const SHARED_CREDENTIALS = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'DEEPSEEK_API_KEY'];
+const credentialName = /^[A-Z][A-Z0-9_]{1,127}$/;
+// DSH 的模型服务条目。只带猫猫用到的服务商：它们写明 Key 存在哪个名字下（apiKeyEnv）。
+const LLM_ENTRY = 'llm-pi-ai';
+const LLM_PROVIDERS = ['google', 'openai', 'openrouter'];
 const privatePlatforms = ['feishu', 'telegram', 'weixin'];
 const MAX_ARCHIVE = 2 * 1024 ** 3;
 const MAX_ENTRIES = 200_000;
@@ -177,16 +182,36 @@ export function directoryRoots(ctx, home = dshHome()) {
     join(name === 'maomao-qq' ? qqStorageHome(home, profileDir(ctx)) : home, 'integrations', name)]));
 }
 
-function configEntries(ctx) {
-  const editor = ctx.get?.('configEditor');
-  return Object.fromEntries(CONFIG_ENTRIES.flatMap((id) => {
-    const entry = editor?.entries?.().find((row) => row.options.id === id);
-    return entry ? [[id, structuredClone(entry.options.config ?? {})]] : [];
+const plainObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
+
+// 只留服务商的连接设置，不带写在配置里的明文 Key（Key 走凭据，由「同时导出凭据」决定）。
+function llmProviders(config) {
+  const providers = Object.fromEntries(LLM_PROVIDERS.flatMap((name) => {
+    const provider = config?.providers?.[name];
+    if (!plainObject(provider)) return [];
+    const { apiKey, ...rest } = structuredClone(provider);
+    return [[name, rest]];
   }));
+  return Object.keys(providers).length ? { providers } : null;
 }
 
+function configEntries(ctx) {
+  const editor = ctx.get?.('configEditor');
+  const find = (id) => editor?.entries?.().find((row) => row.options.id === id);
+  const config = Object.fromEntries(CONFIG_ENTRIES.flatMap((id) => {
+    const entry = find(id);
+    return entry ? [[id, structuredClone(entry.options.config ?? {})]] : [];
+  }));
+  const llm = llmProviders(find(LLM_ENTRY)?.options.config);
+  if (llm) config[LLM_ENTRY] = llm;
+  return config;
+}
+
+const providerRefs = (config) => Object.values(config[LLM_ENTRY]?.providers ?? {})
+  .map((provider) => provider?.apiKeyEnv).filter((ref) => typeof ref === 'string');
+
 function credentialRefs(config) {
-  const refs = new Set(MEDIA_CREDENTIALS);
+  const refs = new Set([...MEDIA_CREDENTIALS, ...SHARED_CREDENTIALS, ...providerRefs(config)]);
   for (const platform of privatePlatforms) {
     const ref = config['maomao-dsh-private']?.[platform]?.credentialRef;
     if (typeof ref === 'string') refs.add(ref);
@@ -247,9 +272,14 @@ export function inspectBackup(buffer) {
     data.push({ directory: parts[1], path: parts.slice(2), content });
   }
   const config = Object.fromEntries(Object.entries(manifest.config ?? {})
-    .filter(([id, value]) => CONFIG_ENTRIES.includes(id) && value && typeof value === 'object' && !Array.isArray(value)));
+    .filter(([id, value]) => CONFIG_ENTRIES.includes(id) && plainObject(value)));
+  const llm = llmProviders(manifest.config?.[LLM_ENTRY]);
+  if (llm) config[LLM_ENTRY] = llm;
+  // 只还原猫猫会读的 Key 名，备份里夹带的其他名字一律忽略。
+  const allowed = new Set([...SHARED_CREDENTIALS, ...providerRefs(config)]);
   const credentials = Object.fromEntries(Object.entries(manifest.credentials ?? {})
-    .filter(([ref, value]) => credentialName.test(ref) && typeof value === 'string' && value.length <= 4096));
+    .filter(([ref, value]) => credentialName.test(ref) && (ref.startsWith('MAOMAO_') || allowed.has(ref))
+      && typeof value === 'string' && value.length <= 4096));
   return {
     summary: { plugin: typeof manifest.plugin === 'string' ? manifest.plugin.slice(0, 40) : '',
       createdAt: Number.isFinite(manifest.createdAt) ? manifest.createdAt : null,
@@ -258,9 +288,11 @@ export function inspectBackup(buffer) {
   };
 }
 
-// 导入的渠道一律先断开：同一个 Bot 不能同时被两台 DSH 连接，等旧的停掉后在「渠道与会话」里重新连接。
-export function importedConfig(id, value) {
+// 没有一起还原凭据时，渠道先断开：Bot 密钥不在这台 DSH 上，连不上，等重新连接。
+// 还原了凭据就保持原来的启用状态，直接上线（面板会提醒先关掉旧的 DSH）。
+export function importedConfig(id, value, { keepChannels = false } = {}) {
   const next = structuredClone(value);
+  if (keepChannels) return next;
   if (id === 'maomao-dsh-private') {
     for (const platform of privatePlatforms) if (next[platform]) next[platform] = { ...next[platform], enabled: false };
   }
@@ -335,16 +367,19 @@ export async function applyBackup(ctx, backup, { credentials = false, home = dsh
   const editor = ctx.get?.('configEditor');
   const settings = [];
   const missing = [];
-  // 面板自己的条目放到最后：改它会让面板重新加载。
-  const order = [...CONFIG_ENTRIES.filter((id) => id !== 'maomao-dsh-panel'), 'maomao-dsh-panel'];
+  const keepChannels = restored.length > 0;
+  // 先写模型服务（Key 的去处），面板自己的条目放到最后：改它会让面板重新加载。
+  const order = [LLM_ENTRY, ...CONFIG_ENTRIES.filter((id) => id !== 'maomao-dsh-panel'), 'maomao-dsh-panel'];
   for (const id of order) {
     if (!Object.hasOwn(backup.config, id)) continue;
     const entry = editor?.entries?.().find((row) => row.options.id === id);
     if (!entry) { missing.push(id); continue; }
-    await editor.edit(entry, () => importedConfig(id, backup.config[id]));
+    await editor.edit(entry, (current) => id === LLM_ENTRY
+      ? { ...current, providers: { ...current?.providers, ...backup.config[id].providers } }
+      : importedConfig(id, backup.config[id], { keepChannels }));
     settings.push(id);
   }
-  return { directories: backup.directories, settings, missing, credentials: restored.length };
+  return { directories: backup.directories, settings, missing, credentials: restored.length, channels: keepChannels ? 'kept' : 'disconnected' };
 }
 
 // ---------- 面板接口 ----------

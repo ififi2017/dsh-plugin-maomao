@@ -1763,7 +1763,7 @@ window.__ModuleLoader__.load({
     // 运行 → 备份与迁移. The archive moves through the panel connection in 1 MiB base64 chunks.
     const backupDirectories = { 'maomao-learning': '自主学习', 'maomao-personas': '人设与会话分配',
       'maomao-desktop-memory': '桌面会话记忆', 'maomao-private-ordinary': '私聊记忆、心情与表情库', 'maomao-qq': 'QQ 状态、记忆与表情库' };
-    const backupSettings = { 'maomao-dsh-models': '模型设置', 'maomao-dsh-panel': '联网与浏览器', 'maomao-dsh-private': '私聊渠道与绑定', 'maomao-dsh-qq': 'QQ 渠道与绑定' };
+    const backupSettings = { 'llm-pi-ai': 'DSH 模型服务', 'maomao-dsh-models': '模型设置', 'maomao-dsh-panel': '联网与浏览器', 'maomao-dsh-private': '私聊渠道与绑定', 'maomao-dsh-qq': 'QQ 渠道与绑定' };
     const backupErrors = { failed: '操作失败，请查看诊断 → 终端。', too_large: '数据超过 2 GB，无法打包。', expired: '传输已中断，请重新开始。',
       invalid: '文件传输出错，请重试。', invalid_archive: '这不是有效的猫猫备份文件，或者文件已损坏。',
       newer_version: '这个备份来自更新版本的猫猫插件，请先升级插件。', credentials_unavailable: '这台 DSH 没有可写入的凭据存储，取消勾选凭据后再试。' };
@@ -1831,6 +1831,7 @@ window.__ModuleLoader__.load({
           const checked = await invoke('backup', { request: { action: 'upload_finish', id: start.id } });
           if (checked.status !== 'ok') { setError(backupErrors[checked.status] ?? backupErrors.failed); return; }
           setUpload({ id: start.id, name: file.name, size: file.size, summary: checked.summary });
+          setRestoreSecrets(checked.summary.credentials > 0);
         } catch { setError(backupErrors.failed); } finally {
           setBusy('');
           if (fileInput.current) fileInput.current.value = '';
@@ -1857,7 +1858,7 @@ window.__ModuleLoader__.load({
           h('h3', { style: { margin: 0 } }, '导出备份'),
           h('p', { style: mutedStyle }, '包含自主学习、人设、桌面 / 私聊 / QQ 的记忆与心情、表情库，以及猫猫在 DSH 中的各项设置。诊断日志和 DSH 自己的会话记录不在其中。'),
           h('label', null, h('input', { type: 'checkbox', checked: withSecrets, disabled: !!busy, onChange: e => setWithSecrets(e.target.checked) }),
-            ' 同时导出 Bot 和服务凭据（Bot 密钥、Google / OpenAI / OpenRouter API Key）'),
+            ' 同时导出 Bot 和服务凭据（Bot 密钥，以及 DSH 里的 Google / OpenAI / OpenRouter / DeepSeek API Key）'),
           withSecrets && h('p', { style: { ...mutedStyle, color: '#b8791f', opacity: 1 } }, '压缩包会以明文保存这些密钥。只在自己的设备之间传输，用完请删除。'),
           h('div', { style: lineStyle }, button('导出压缩包', exportBackup, !!busy, 'primary')),
           exported && h('p', { role: 'status', style: mutedStyle },
@@ -1876,7 +1877,9 @@ window.__ModuleLoader__.load({
             h('span', null, `设置：${summary.settings.map(id => backupSettings[id] ?? id).join('、') || '无'}`),
             summary.credentials > 0 && h('label', null, h('input', { type: 'checkbox', checked: restoreSecrets, disabled: !!busy,
               onChange: e => setRestoreSecrets(e.target.checked) }), ` 同时还原 ${summary.credentials} 项凭据`),
-            h('p', { style: mutedStyle }, '导入后各聊天渠道会先保持断开，避免和旧的 DSH 同时连接同一个 Bot。停掉旧的之后，到「渠道与会话」重新连接。'),
+            h('p', { style: mutedStyle }, restoreSecrets
+              ? '还原凭据后，各聊天渠道会按备份里的状态直接连接。同一个 Bot 不能被两台 DSH 同时连接，请先关掉旧的 DSH 或在那边断开渠道。'
+              : '不还原凭据时，各聊天渠道会先保持断开。之后到「渠道与会话」重新连接。'),
             h('div', { style: lineStyle },
               button(confirming ? '确认覆盖并导入' : '导入', importBackup, !!busy, confirming ? 'confirmDestructive' : 'destructive'),
               button('取消', () => { invoke('backup', { request: { action: 'cancel', id: upload.id } }).catch(() => {}); setUpload(null); setConfirming(false); }, !!busy))),
@@ -1885,7 +1888,8 @@ window.__ModuleLoader__.load({
             h('span', null, `重启后还原：${result.directories.map(name => backupDirectories[name] ?? name).join('、') || '无'}`),
             result.settings.length > 0 && h('span', null, `已写入设置：${result.settings.map(id => backupSettings[id] ?? id).join('、')}`),
             result.missing?.length > 0 && h('span', null, `这台 DSH 缺少这些配置条目，未写入：${result.missing.map(id => backupSettings[id] ?? id).join('、')}`),
-            result.credentials > 0 && h('span', null, `已还原 ${result.credentials} 项凭据。`),
+            result.credentials > 0 && h('span', null, `已还原 ${result.credentials} 项凭据，聊天渠道保持原来的启用状态。`),
+            result.channels === 'disconnected' && h('span', null, '聊天渠道已断开，重启后到「渠道与会话」重新连接。'),
             result.interrupted && h('span', { style: mutedStyle }, '面板在导入时重新加载了，结果按备份内容显示。'))),
         busy && h('p', { role: 'status', style: mutedStyle }, busy),
         error && h('p', { role: 'alert', style: { margin: 0 } }, error));
