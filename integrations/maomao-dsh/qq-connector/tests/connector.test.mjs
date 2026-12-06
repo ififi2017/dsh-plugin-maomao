@@ -179,9 +179,9 @@ test('QQ downloads native quoted and split images and delivers the recognition t
     await connector.accept(at('direct', '', { attachments: [image('direct')] }));
     await untilAsked(4);
     assert.deepEqual(asks.map(([id, options]) => [id, options.imageDescription, options.referencedImage]), [
-      ['quote', '识图结果 quoted', { quoted: true }],
-      ['at-after', '识图结果 photo-before', { sameSender: true }],
-      ['at-before', '识图结果 photo-after', { sameSender: true }],
+      ['quote', '识图结果 quoted', { quoted: true, sameSender: false, author: '' }],
+      ['at-after', '识图结果 photo-before', { sameSender: true, author: '' }],
+      ['at-before', '识图结果 photo-after', { sameSender: true, author: '' }],
       ['direct', '识图结果 direct', null],
     ]);
     assert.deepEqual(claims, ['quote', 'photo-before', 'photo-after', 'direct'].map((id) => ['vision_claim', id, 'image']));
@@ -471,7 +471,7 @@ test('Harness bridge keeps one session per QQ chat and reads only new assistant 
     assert.equal(calls.find(([kind]) => kind === 'wait')[1].afterSeq, 7);
     // The stored message keeps only what was said; this turn's reference material rides in the
     // turn's system section, which is removed afterwards, so it never piles up in history.
-    assert.match(calls.find(([kind]) => kind === 'prompt')[1].content[0].text, /^\[\d{1,2}月\d{1,2}日周. \d{2}:\d{2}\] 你好$/);
+    assert.match(calls.find(([kind]) => kind === 'prompt')[1].content[0].text, /^\[\d{1,2}月\d{1,2}日周. \d{2}:\d{2}\] 群友[a-f0-9]{6}：你好$/);
     assert.match(sections[0], /本轮参考资料[\s\S]*\[这次你没看清对方发的图/);
     const second = calls.filter(([kind]) => kind === 'prompt').at(-1)[1].content[0].text;
     assert.doesNotMatch(second, /近期同群消息|普通记忆/);

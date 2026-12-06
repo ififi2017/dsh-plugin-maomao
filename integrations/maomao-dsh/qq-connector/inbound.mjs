@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { hasMarkdownBlock, hasMarkdownFence } from '../message-markdown.mjs';
+import { memberLabel, memberTag } from '../member-labels.mjs';
 const NON_EMPTY = (value) => typeof value === 'string' ? value.trim() : '';
 const LEADING_MENTION = /^<@!?([A-Za-z0-9_-]{1,128})>\s*/;
 const IMAGE_REFERENCE = /这(?:张|幅|图|个(?:图|表情))|那(?:张|幅|图|个(?:图|表情))|(?:刚才|刚发|上面|之前)(?:的)?(?:图|表情)|(?:看|识别|评价|认认)(?:一下|一眼|看|下)?(?:这|那|图)/;
@@ -110,14 +111,15 @@ const FACE_TAG = /\[<face,id=([^>\/\]]*)\/?>\]|<faceType=\d+,faceId="?([^",>]*)"
 const rawFaces = (raw) => [...raw.matchAll(FACE_TAG)].map((m) => faceText(m[1] ?? m[2], m[3])).join('');
 
 // "<@0275804B…>" means nothing to the model. Name who was @-mentioned: 猫猫 itself, another bot,
-// a nickname QQ sent, or a short stable tag per group member, so it can tell who is talked to.
+// or a group member by the same label the chat history and memory use (with the nickname QQ
+// sent, if any), so it can tell who is talked to.
 function mentionText(message, id, botId) {
   const mention = Array.isArray(message.mentions)
     ? message.mentions.find((item) => item && [item.id, item.member_openid, item.user_openid].includes(id)) : null;
   if (mention?.is_you === true || id === botId) return '@你';
   const name = NON_EMPTY(mention?.nickname || mention?.username).slice(0, 32);
   if (mention?.bot === true) return `@另一个机器人${name ? `「${name}」` : ''}`;
-  return name ? `@${name}` : `@群友${id.slice(-4)}`;
+  return `@${memberLabel(id, name) || memberTag(id)}`;
 }
 
 export function normalizeInbound(message, receivedAt = Date.now(), botId = '') {

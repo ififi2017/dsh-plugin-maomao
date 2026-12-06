@@ -6,6 +6,9 @@ import { createHash, randomUUID } from 'node:crypto';
 export const learningKey = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 export const qqMemoryScope = ({ botId, scope, chatId }) => createHash('sha256').update(['qq', botId, scope, chatId].join('\0')).digest('hex');
 const kinds = new Set(['profile', 'episode', 'skill', 'style', 'meme', 'followup', 'diary']);
+// Facts about a person. Quoted or relayed content (origin=relay) never becomes one of these:
+// whoever forwards a message or a picture is not the person it is about.
+export const personalKinds = new Set(['profile', 'episode', 'followup']);
 const bounded = (s, n) => typeof s === 'string' && s.trim().length > 0 && s.length <= n;
 // A second boundary in addition to the ordinary-only model instructions. Never archive credentials or private-mode passages.
 export const ordinaryLearningText = s => typeof s === 'string' && !/\x00|-----BEGIN .*PRIVATE KEY|\b(?:sk|AIza)[-_A-Za-z0-9]{20,}|\b\d{6,}:[A-Za-z0-9_-]{25,}|(?:api.?key|token|password|密码|密钥)\s*[:=：]\s*\S+|R[- ]?18|NSFW|色情|私密模式|私有模式|性交|裸体|性器官/iu.test(s);
@@ -28,6 +31,7 @@ export class LearningStore {
       CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY, at INTEGER NOT NULL, outcome TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS entry_subject ON entries(subject,status);
       CREATE TABLE IF NOT EXISTS people(subject TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL, seen INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS person_refs(subject TEXT PRIMARY KEY, ref TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS vectors(id TEXT PRIMARY KEY, model TEXT NOT NULL, signature TEXT NOT NULL, vector TEXT NOT NULL);
     `));
     chmodSync(this.path, 0o600);
@@ -45,13 +49,19 @@ export class LearningStore {
     });
   }
   // Who a subject fingerprint is, for the panel: the owner, a name the platform sent, or nothing.
-  notePerson(subject, { name = '', owner = false } = {}) {
+  // ref is the platform's member id in this chat (a QQ group member openid), kept so a memory's
+  // subject can be looked up again with the group tools after a restart.
+  notePerson(subject, { name = '', owner = false, ref = '' } = {}) {
     if (!bounded(subject, 100)) return;
     const clean = typeof name === 'string' ? name.replace(/[\x00-\x1f]/g, '').trim().slice(0, 40) : '';
-    this.db(db => db.prepare(`INSERT INTO people VALUES (?,?,?,?) ON CONFLICT(subject) DO UPDATE SET
+    this.db(db => {
+      db.prepare(`INSERT INTO people VALUES (?,?,?,?) ON CONFLICT(subject) DO UPDATE SET
       name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE people.name END, owner=max(people.owner,excluded.owner), seen=excluded.seen`)
-      .run(subject, clean, owner ? 1 : 0, this.clock()));
+        .run(subject, clean, owner ? 1 : 0, this.clock());
+      if (typeof ref === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ref)) db.prepare('INSERT OR REPLACE INTO person_refs VALUES (?,?)').run(subject, ref);
+    });
   }
+  personRef(subject) { return this.db(db => db.prepare('SELECT ref FROM person_refs WHERE subject=?').get(subject)?.ref ?? ''); }
   people() { return Object.fromEntries(this.db(db => db.prepare('SELECT subject,name,owner FROM people').all()).map(r => [r.subject, { name: r.name, owner: Boolean(r.owner) }])); }
   evidence(subject) { return this.db(db => db.prepare("SELECT e.*,coalesce(o.kind,'user') AS origin,o.links FROM evidence e LEFT JOIN evidence_origins o ON o.id=e.id WHERE subject=? ORDER BY at DESC LIMIT 8").all(subject)); }
   list({ query = '', kind = '', page = 0, active = false } = {}) {
@@ -73,17 +83,19 @@ export class LearningStore {
       return row;
     });
   }
-  save(input, { subject, owner = false, manual = false } = {}) {
+  // subject is who the evidence must come from; about (default: the same) is whom the entry is
+  // stored under, e.g. 'group' for something the whole group did.
+  save(input, { subject, owner = false, manual = false, about = subject } = {}) {
     const { kind, title, body, quote = '', source = '', certainty = 'tentative', ttlDays = { episode: 30, followup: 14, diary: 60 }[kind] ?? 365 } = input ?? {};
     if (!kinds.has(kind) || !bounded(title, 100) || !bounded(body, kind === 'skill' ? 5000 : 1000)
-      || !bounded(subject, 100) || !['confirmed', 'tentative'].includes(certainty)
+      || !bounded(subject, 100) || !bounded(about, 100) || !['confirmed', 'tentative'].includes(certainty)
       || !Number.isInteger(ttlDays) || ttlDays < 1 || ttlDays > 730
       || !ordinaryLearningText(`${title}\n${body}\n${quote}`)) return { status: 'invalid' };
     return this.transaction(db => {
       const previous = input.id ? db.prepare('SELECT * FROM entries WHERE id=?').get(input.id)
-        : db.prepare('SELECT * FROM entries WHERE title=? AND subject=? AND kind=? ORDER BY updated DESC LIMIT 1').get(title, subject, kind);
+        : db.prepare('SELECT * FROM entries WHERE title=? AND subject=? AND kind=? ORDER BY updated DESC LIMIT 1').get(title, about, kind);
       if (input.id && !previous) return { status: 'missing' };
-      if (previous && ((!owner && previous.subject !== subject) || previous.kind !== kind)) return { status: 'denied' };
+      if (previous && ((!owner && previous.subject !== about) || previous.kind !== kind)) return { status: 'denied' };
       if (previous && previous.status === 'forgotten') return { status: 'forgotten' };
       if (previous && (!Number.isSafeInteger(input.version) || input.version !== previous.version)) return { status: 'conflict', id: previous.id, version: previous.version };
       let links = [];
@@ -93,13 +105,15 @@ export class LearningStore {
         const origin = db.prepare('SELECT * FROM evidence_origins WHERE id=?').get(source);
         if (origin?.kind === 'research' && kind !== 'meme') return { status: 'denied' };
         if (origin?.kind === 'project' && kind !== 'skill') return { status: 'denied' };
+        // A quote, a forwarded message or someone else's picture: group context only.
+        if (origin?.kind === 'relay' && personalKinds.has(kind)) return { status: 'relayed' };
         externalProject = origin?.kind === 'project';
         if (!bounded(quote, 600) || quote.trim().length < (['style', 'meme', 'diary'].includes(kind) ? 1 : 4) || !evidence?.text.includes(quote)
           || evidence.at < this.clock() - 30 * 86400000) return { status: 'unverified' };
         if (['research', 'project'].includes(origin?.kind)) links = JSON.parse(origin.links);
       }
       if (!previous && db.prepare('SELECT count(*) AS n FROM entries').get().n >= 500) return { status: 'limit' };
-      const row = { id: previous?.id ?? randomUUID(), kind, title: title.trim(), body: body.trim() + (links.length ? '\n\n查询来源：\n' + links.join('\n') : ''), subject: previous?.subject ?? subject,
+      const row = { id: previous?.id ?? randomUUID(), kind, title: title.trim(), body: body.trim() + (links.length ? '\n\n查询来源：\n' + links.join('\n') : ''), subject: previous?.subject ?? about,
         certainty: externalProject ? 'tentative' : certainty, quote: manual ? '' : quote, source: manual ? 'panel-owner' : source,
         updated: this.clock(), expires: this.clock() + ttlDays * 86400000, version: (previous?.version ?? 0) + 1,
         status: 'active', used: previous?.used ?? 0, last_used: previous?.last_used ?? null };

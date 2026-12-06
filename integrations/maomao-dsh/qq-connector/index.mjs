@@ -13,6 +13,7 @@ import { QqGroupTools } from './group-tools.mjs';
 import { openChatTools } from '../chat-tools.mjs';
 import { openStickerTools } from '../sticker-tools.mjs';
 import { qqMemoryScope } from '../learning-store.mjs';
+import { memberLabel, subjectForToken, tokenMatches, memorySubject } from '../member-labels.mjs';
 import { HarnessShadowJudge, archiveJudgeSessions } from './judge.mjs';
 import { chatWorkspace } from '../chat-workspace.mjs';
 import { MoodBook } from '../mood.mjs';
@@ -617,7 +618,7 @@ export class MaomaoQqConnector {
     if (envelope.scope === 'group' && !envelope.addressed && this.#config.ordinary?.enabled === true && envelope.text && !envelope.text.startsWith('/')) {
       this.#ctx.get?.('maomaoLearning')?.open({ namespace: 'qq', scope: qqMemoryScope(envelope),
         subject: envelope.senderId, name: envelope.senderName, owner: this.#isOwner(envelope), label: `QQ 群 · ${envelope.chatId.slice(-8)}`, platform: 'qq',
-        text: envelope.text, sourceId: envelope.receiptKey, signal: this.#abort.signal,
+        group: true, relay: this.#relays(envelope), text: envelope.text, sourceId: envelope.receiptKey, signal: this.#abort.signal,
         current: () => !this.#stopped && this.#allowed(envelope),
       })?.finish();
     }
@@ -771,6 +772,8 @@ export class MaomaoQqConnector {
       const source = linkedImage ?? envelope;
       const attachment = inboundImage(source);
       const quoted = !peerTurn && attachment && source.quotedImages?.includes(attachment);
+      // Whose message was quoted, when it is still in view: the picture belongs to them.
+      const quotedFrom = quoted ? this.#repliedTo(source) : null;
       const visionSource = quoted ? { ...source, attachments: [attachment] } : source;
       const models = this.#ctx.get?.('maomaoModels');
       const visionChoice = models?.mediaChoice?.('vision');
@@ -845,6 +848,8 @@ export class MaomaoQqConnector {
             platform: ownerMemory.platform, text: learningText, sourceId: envelope.receiptKey, current, signal }
           : { namespace: 'qq', scope: qqMemoryScope(envelope),
             subject: envelope.senderId, name: envelope.senderName, owner: this.#isOwner(envelope),
+            group: envelope.scope === 'group',
+            relay: this.#relays(envelope) || Boolean(linkedImage && linkedImage.senderId !== envelope.senderId),
             label: `QQ ${envelope.scope === 'group' ? '群' : '私聊'} · ${envelope.chatId.slice(-8)}`, platform: 'qq',
             // An image-only turn still gets the memory tools, so the model never meets an unknown tool.
             text: learningText, sourceId: envelope.receiptKey, current, signal }) : null;
@@ -866,6 +871,7 @@ export class MaomaoQqConnector {
         }) : null;
       const groupTools = !test && envelope.scope === 'group' ? this.#groupTools.open({
         bot: this.#bot, groupId: envelope.chatId, speakerId: peerTurn?.senderId ?? envelope.senderId, current,
+        resolveMember: (token) => this.#memberId(envelope, token) || learning?.memberRef?.(token) || '',
       }) : null;
       const chatKey = `${envelope.botId}:${envelope.scope}:${envelope.chatId}`;
       const choices = !test && envelope.scope === 'group' && !passive
@@ -879,8 +885,10 @@ export class MaomaoQqConnector {
         selfName: envelope.scope === 'group' ? this.#groupSelfName(envelope.chatId) : '',
         images,
         imageDescription,
-        referencedImage: linkedImage ? { sameSender: linkedImage.senderId === envelope.senderId }
-          : quoted ? { quoted: true } : null,
+        referencedImage: linkedImage ? { sameSender: linkedImage.senderId === envelope.senderId,
+          author: envelope.scope === 'group' && linkedImage.senderId !== envelope.senderId ? memberLabel(linkedImage.senderId, linkedImage.senderName) : '' }
+          : quoted ? { quoted: true, sameSender: quotedFrom?.senderId === envelope.senderId,
+            author: quotedFrom && quotedFrom.senderId !== envelope.senderId && envelope.scope === 'group' ? memberLabel(quotedFrom.senderId, quotedFrom.senderName) : '' } : null,
         // For a reply to the other bot, keep the human message it was answering (the anchor) and
         // leave out only the bot's own line, which is the current turn.
         ambient: this.#shadow?.contextFor(peerTurn?.messageId ? { ...envelope, messageId: peerTurn.messageId } : envelope, profile.changedAt) ?? [],
@@ -957,6 +965,35 @@ export class MaomaoQqConnector {
     });
     if (test) void queued.then(() => test('interrupted'), () => test('interrupted'));
     return queued;
+  }
+
+  // The message this one replies to (QQ quote), if it is still among recent receipts.
+  #repliedTo(envelope) {
+    if (!envelope?.replyIndex) return null;
+    for (const item of this.#observed.values()) {
+      if (item.botId === envelope.botId && item.scope === envelope.scope && item.chatId === envelope.chatId
+        && item.messageIndex === envelope.replyIndex && item.receiptKey !== envelope.receiptKey) return item;
+    }
+    return null;
+  }
+
+  // Quoting or forwarding someone else's message or picture: what it says is theirs, not the
+  // quoter's. A quote whose author is no longer known counts too; a reply to oneself does not.
+  #relays(envelope) {
+    if (envelope.scope !== 'group' || (!envelope.replyIndex && !envelope.quotedImages?.length)) return false;
+    const original = this.#repliedTo(envelope);
+    if (original) return original.senderId !== envelope.senderId;
+    return envelope.quotedImages?.length > 0;
+  }
+
+  // A member label (群友a1b2c3) back to the openid of someone who spoke here recently.
+  #memberId(envelope, token) {
+    if (!subjectForToken(token)) return '';
+    for (const item of this.#observed.values()) {
+      if (item.botId === envelope.botId && item.scope === 'group' && item.chatId === envelope.chatId
+        && tokenMatches(token, memorySubject(item.senderId))) return item.senderId;
+    }
+    return '';
   }
 
   async #ambientStickers(envelope, source) {
