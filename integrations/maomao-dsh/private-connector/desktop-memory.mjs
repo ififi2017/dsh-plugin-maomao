@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { OwnerMemory } from './memory.mjs';
 import { digest } from './identity.mjs';
+import { applyPendingImport } from '../backup.mjs';
+import { log } from '../debug-log.mjs';
 
 export const desktopPreset = 'maomao-desktop';
 const section = 'maomao-desktop-memory';
@@ -41,6 +43,7 @@ export function desktopMemoryHook(memory, createUserMessage, learningManaged = (
 }
 
 export async function apply(ctx) {
+  applyPendingImport(section, root(), { log });
   const { createUserMessage } = await import('@deepseek-ai/dsh-llm');
   // The preset is a companion chat and does not need workspace tools.
   ctx.tools.restrict({ allow: [] });

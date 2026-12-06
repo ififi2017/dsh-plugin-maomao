@@ -6,6 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { joinInPause, typingPause } from '../pacing.mjs';
 import { ApiError, MediaFileType, MsgType, QQBot, contentSanitizer } from '@tencent-connect/qqbot-nodejs';
 import { apiError, log } from '../debug-log.mjs';
+import { applyPendingImport, directoryRoots } from '../backup.mjs';
 
 import { HarnessConversation } from './harness.mjs';
 import { QqGroupTools } from './group-tools.mjs';
@@ -1369,6 +1370,8 @@ function mount(ctx, config, managedCredential) {
 
 export function apply(ctx, config = {}) {
   if (config.enabled === true && config.dryRun === true) return mount(ctx, config);
+  // Swap in data imported from a backup before the connector state and memory open it.
+  if (!config.statePath) applyPendingImport('maomao-qq', directoryRoots(ctx)['maomao-qq'], { log });
   ctx.provide('maomaoQqSetup', Object.freeze({ provisionQQ, verifyQQ, mediaAdapters: {
     vision: (options) => new StickerIntelligence(options),
     image: (options) => options.provider === 'openai' ? new OpenAiImageGeneration(options) : new GeminiImageGeneration(options),
