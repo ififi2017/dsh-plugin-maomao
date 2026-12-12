@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { TimeTags } from '../time-tags.mjs';
 import { MoodBook } from '../mood.mjs';
-import { cleanReply } from '../reply-cleanup.mjs';
+import { cleanReply, leakedReasoning, REPLY_RETRY } from '../reply-cleanup.mjs';
 import { mountChannelPersona, turnReference, PICTURE_REPLY } from '../personas.mjs';
 import { refersToImage } from './inbound.mjs';
 import { choiceGuidance } from '../choices.mjs';
@@ -176,8 +176,18 @@ export class HarnessConversation {
       }
       if (profile && !profile.current()) return '';
       const content = [...(promptText ? [{ type: 'text', text: promptText }] : []), ...images];
-      const first = await this.#prompt(sessionId, content, signal);
+      let first = await this.#prompt(sessionId, content, signal);
       await this.#state.noteSessionTurn?.(envelope.botId, envelope.scope, envelope.chatId, sessionId)?.catch?.(() => undefined);
+      // A reply with the model's planning written into it is never sent: ask once for just the
+      // line, and stay quiet if that leaks too.
+      if (leakedReasoning(first.text)) {
+        log('warn', 'qq', '回复里混进了分析过程，已拦下重写', { chat: envelope.chatId.slice(-6), length: first.text.length });
+        first = await this.#prompt(sessionId, [{ type: 'text', text: REPLY_RETRY }], signal);
+        if (leakedReasoning(first.text)) {
+          log('warn', 'qq', '重写后仍有分析过程，这次不回复', { chat: envelope.chatId.slice(-6), length: first.text.length });
+          first = { ...first, text: '' };
+        }
+      }
       const reply = cleanReply(first.text);
       this.#mood.noteLine(moodKey, reply);
       return reply;
