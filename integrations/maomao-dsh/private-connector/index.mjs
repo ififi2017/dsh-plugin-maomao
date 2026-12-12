@@ -27,7 +27,7 @@ import { apiError, log } from '../debug-log.mjs';
 import { applyPendingImport } from '../backup.mjs';
 import { chatWorkspace } from '../chat-workspace.mjs';
 import { TimeTags } from '../time-tags.mjs';
-import { cleanReply } from '../reply-cleanup.mjs';
+import { cleanReply, leakedReasoning, REPLY_RETRY } from '../reply-cleanup.mjs';
 import { MoodBook } from '../mood.mjs';
 import { PICTURE_REPLY } from '../personas.mjs';
 import { refersToImage } from '../qq-connector/inbound.mjs';
@@ -1174,12 +1174,28 @@ export class PrivateConnector {
       if (!profile.current()) return '';
       await controller.prompt({ sessionId, requestId: `private-${randomUUID()}`, mode: 'queue',
         content }, signal);
-      for (;;) {
+      let after = cursor;
+      for (let retried = false; ;) {
         signal.throwIfAborted();
-        const result = await controller.wait({ sessionId, afterSeq: cursor, timeoutMs: 25_000, maxMessages: 8 }, signal);
+        const result = await controller.wait({ sessionId, afterSeq: after, timeoutMs: 25_000, maxMessages: 8 }, signal);
         if (result.reason === 'timeout') continue;
         if (result.reason === 'input-required') return '';
-        const reply = cleanReply(answerFrom(result));
+        let answer = answerFrom(result);
+        // A reply with the model's planning written into it is never sent: ask once for just the
+        // line, and stay quiet if that leaks too.
+        if (leakedReasoning(answer)) {
+          log('warn', 'private', retried ? '重写后仍有分析过程，这次不回复' : '回复里混进了分析过程，已拦下重写',
+            { platform: messages[0]?.platform, length: answer.length });
+          if (!retried) {
+            retried = true;
+            ({ cursor: after } = await controller.state({ sessionId }, signal));
+            await controller.prompt({ sessionId, requestId: `private-${randomUUID()}`, mode: 'queue',
+              content: [{ type: 'text', text: REPLY_RETRY }] }, signal);
+            continue;
+          }
+          answer = '';
+        }
+        const reply = cleanReply(answer);
         this.#mood.noteLine(route, reply);
         return reply;
       }
