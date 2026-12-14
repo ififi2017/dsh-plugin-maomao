@@ -11,6 +11,8 @@ window.__ModuleLoader__.load({
     const destinations = { desktop: '桌面会话', feishu: 'Lark / 飞书', telegram: 'Telegram', weixin: '微信', qq: 'QQ' };
     const platforms = ['feishu', 'telegram', 'weixin', 'qq'];
     const pairingTitles = { feishu: '绑定飞书 / Lark 私聊', telegram: '绑定 Telegram 私聊', weixin: '绑定微信私聊', qq: '绑定 QQ 群或私聊' };
+    const diagnosticLabels = { ok: '成功', empty: '未返回文本', failed: '失败',
+      blocked: '已拦截不适合发送的回复', cancelled: '已中止', 'input-required': '等待输入' };
     const mediaLabels = {
       ok: '下载成功', lark_permission: '缺少读取消息资源的权限（99991672），检查 im:message:readonly 和版本发布',
       permission: '平台拒绝访问，检查应用权限或凭据', missing: '资源不存在或已经过期', rate_limit: '触发平台限流',
@@ -603,6 +605,7 @@ window.__ModuleLoader__.load({
       no_message: '没有收到测试消息。请核对 Bot 和已绑定会话，再生成一条测试消息。',
       model_failed: '已收到消息，但模型调用失败。请测试当前对话模型。',
       model_empty: '已收到消息，但模型没有返回文字。请测试当前对话模型。',
+      model_blocked: '模型回复未通过发送前检查，已拦截。请检查对话模型。',
       delivery_failed: '模型已回复，但平台投递未成功。请检查 Bot 发消息的权限。',
       interrupted: '处理已中断。请确认会话仍已绑定、人格设置已保存，再试一次。',
       processing_timeout: '已经收件，但处理超时。请检查对话模型和渠道连接。',
@@ -676,7 +679,7 @@ window.__ModuleLoader__.load({
             }))),
         h('p', { role: 'status', style: { margin: 0 } },
           replyCheckLabels[checkStatus] ?? (target ? '用一条带编号的消息核对收件、模型和投递。' : '先绑定一个私聊或 QQ 群，再来验证聊天。')),
-        ['model_failed', 'model_empty', 'processing_timeout'].includes(checkStatus)
+        ['model_failed', 'model_empty', 'model_blocked', 'processing_timeout'].includes(checkStatus)
           && h('div', null, button('检查对话模型', openModels)),
         notice && h('p', { role: 'status', style: { margin: 0 } }, notice));
     }
@@ -1644,7 +1647,7 @@ window.__ModuleLoader__.load({
                 ['渠道状态', states[snapshot.channels[diagnosticPlatform]]],
                 ...Object.entries({ receive: '收件', model: '对话模型', reply: '投递' }).map(([kind, name]) => {
                   const event = snapshot.diagnostics?.[diagnosticPlatform]?.[kind];
-                  return [name, event ? `${{ ok: '成功', empty: '未返回文本', failed: '失败' }[event.outcome]} · ${timestamp(event.at)}` : '暂无记录'];
+                  return [name, event ? `${diagnosticLabels[event.outcome]} · ${timestamp(event.at)}` : '暂无记录'];
                 }),
                 ...(diagnosticPlatform === 'qq' ? [['格式消息', snapshot.formats?.qq
                   ? `QQ 拒绝了${snapshot.formats.qq.keyboard ? '按钮卡片' : 'Markdown'}${snapshot.formats.qq.code ? `（代码 ${snapshot.formats.qq.code}）` : ''}，已改发纯文字 · ${timestamp(snapshot.formats.qq.at)}`

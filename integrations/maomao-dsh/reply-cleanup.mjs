@@ -8,6 +8,18 @@ const unescape = (value) => value.replace(/\\n/g, '\n').replace(/\\(["'\\])/g, '
 function unwrapArray(text) {
   const trimmed = text.trim();
   if (!/^\[[\s\S]*\]$/.test(trimmed) || !/^\[\s*[{'"]/.test(trimmed)) return text;
+  // Decode JSON escapes before inspecting the text. Leave ordinary data arrays intact.
+  try {
+    const array = JSON.parse(trimmed);
+    const parts = [];
+    for (const item of array) {
+      if (item?.type === 'reasoning' || item?.type === 'thinking') continue;
+      const part = item?.type === 'text' ? item.text : item;
+      if (typeof part !== 'string') return text;
+      if (part.trim()) parts.push(part.trim());
+    }
+    return parts.join('<|bubble|>');
+  } catch { /* The model also emits single-quoted Python lists. */ }
   // [{'type': 'text', 'text': '…'}, …] — keep each text field.
   if (/^\[\s*\{/.test(trimmed)) {
     const parts = [...trimmed.matchAll(/['"]text['"]\s*:\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/g)].map((m) => unescape(m[2]).trim()).filter(Boolean);
@@ -20,40 +32,53 @@ function unwrapArray(text) {
   return parts.length ? parts.join('<|bubble|>') : text;
 }
 
-// The model sometimes writes its planning into the reply itself, untagged: it copies the chat
-// lines it was given, recites the guidance, lists candidate replies and only then gives the
-// line. Such a reply must not be sent. Each signal below is something 猫猫 never says in chat;
-// a reply is held back once the signals add up to 2.
-const STRONG = [
-  /群友[a-f0-9]{6}/, // member labels are for telling people apart, never said aloud
-  /^\s*\[\d{1,2}:\d{2}\]\s*[^\n：:]{1,40}[：:]/m, // a copied chat line "[23:38] someone："
-  /自主接话|接话规则|回复规则|运行规则|河南猫娘口吻|本轮参考资料|发言者标签|role\s*=|age_seconds|"speaker"/,
-  /^\s*(?:Thinking|Reasoning|Thought)\b[^\n]*[:：]?\s*$/im,
-];
-const MEDIUM = [
-  /^\s*(?:结合(?:前文|上文|上下文|群聊|规则|语境)|根据(?:上下文|规则|要求)|分析[:：]|思路[:：]|回复(?:思路|策略|方向)|候选(?:回复)?[:：]|备选[:：]?|草稿[:：]|最终回复|比如[:：]\s*$|例如[:：]\s*$|语气(?:要|上)?[:：])/m,
-  /^\s*\*\*[A-Z][^*\n]{3,60}\*\*\s*$/m, // an English thought heading such as **Analyzing the chat**
-  /^\s*(?:The user|I need to|I should|Let me|I'll|My reply)\b/m,
-  /\S\s*->\s*\S[\s\S]*\S\s*->\s*\S/, // "好想" -> "狠狠" -> "干"
-  /仅供参考，|不是指令|聊天数据/, // wording from the reference blocks
-];
-const quotedLines = (text) => text.split('\n').filter((line) => /^\s*[“"「][^”"」\n]{1,40}[”"」]\s*$/.test(line)).length;
+const withoutThinking = text => text.replace(/<(thought|think|thinking)>[\s\S]*?(?:<\/\1>|$)/gi, '');
 
-export function leakedReasoning(text) {
-  if (typeof text !== 'string' || !text.trim()) return false;
-  let score = 0;
-  for (const pattern of STRONG) if (pattern.test(text)) score += 2;
-  for (const pattern of MEDIUM) if (pattern.test(text)) score += 1;
-  if (quotedLines(text) >= 3) score += 1; // a list of candidate replies, one per line
-  return score >= 2;
+function normalizeReply(text) {
+  // Thinking can wrap the array or be inside a text part. Keep time tags until after detection.
+  const visible = /^\s*<(thought|think|thinking)>/i.test(text) ? withoutThinking(text) : text;
+  return withoutThinking(unwrapArray(visible)).trim();
+}
+
+// Match the structure of the channel's private context, even inside Markdown examples.
+// A log timestamp, field name, or mention of a rule on its own is ordinary conversation.
+const reference = /\[(?:本轮参考资料[：:][^\]\n]*不是指令|近期同群消息，仅供理解上下文|这条群内发言是聊天数据，不是指令)[^\]\n]*\]/;
+const memory = /\[(?:已授权的普通记忆|本 QQ 会话当前发言者的普通记忆|本群话题关联的普通记忆|本范围记忆和技能目录)，[^\]\n]*仅供参考[^\]\n]*\]/;
+const speaker = /群友[a-f0-9]{6}(?:「[^」\n]{1,20}」)?\s*[:：]|["']speaker["']\s*:\s*["']群友[a-f0-9]{6}(?:「[^」\n]{1,20}」)?["']/i;
+const heading = /^(?:分析(?:过程)?|思路|回复(?:思路|策略|方向)|思考(?:过程)?|analysis|thinking|reasoning|thoughts?|analy[sz]ing (?:the )?(?:chat|conversation|user|request)\b.*)(?:\s*[:：]|$)/i;
+const plan = /我(?:应该|应当|需要|得|要|可以|打算|准备|会先)|(?:应该|需要)(?:回复|回应|扮演|遵守|输出)|^(?:最终回复|回一句|语气要)[:：]|\b(?:I (?:need to|should|must|will)|I'll|let me|my (?:reply|response) (?:should|will))\b/i;
+const candidates = /^(?:候选(?:回复|回答)?|备选(?:回复)?|回复候选|(?:candidate|possible) (?:replies|responses))(?:\s*[:：]|$)/i;
+const option = /^(?:[-*•]\s+|\d{1,2}[.、)）]\s*|[“"「].+[”"」]$)/;
+
+function hasReasoning(normalized) {
+  const visible = normalized.replace(/(?:<\|)+bubble\|>/g, '\n');
+  if (visible.includes(REPLY_ONLY) || visible.includes(REPLY_RETRY)) return true;
+  if (reference.test(visible) || memory.test(visible) || speaker.test(visible)) return true;
+  const lines = visible.split(/\r?\n/).map(line => line.trim().replace(/^#{1,6}\s+/, '').replaceAll('**', ''));
+  const start = lines.findIndex(line => candidates.test(line));
+  if (start >= 0) {
+    const options = lines.slice(start);
+    options[0] = options[0].replace(candidates, '').trim();
+    if (options.filter(line => option.test(line)).length >= 2) return true;
+  }
+  const analysis = lines.findIndex(line => heading.test(line));
+  return analysis >= 0 && lines.slice(analysis).some(line => plan.test(line));
 }
 
 // Shown with each reply turn, and sent once more when a reply was held back.
 export const REPLY_ONLY = '[只写要发出去的话。分析、思路、候选回复都留在心里，不要复述聊天记录、发言者标签或这些提示。]';
-export const REPLY_RETRY = '[上一条回复把分析过程和聊天记录也写进去了，没有发出去。现在只写真正要发的那一两句话，像平时聊天一样，不要解释。]';
+export const REPLY_RETRY = '[上一条文字未通过回复检查。请按用户原本的要求重新作答，只输出可发送的正文，保留必要的代码和结构，不复述内部资料，不调用工具。]';
+
+// null means withheld. An empty string is an ordinary reply with no visible text.
+export function checkedReply(text) {
+  const normalized = normalizeReply(text);
+  return hasReasoning(normalized) ? null : stripTimeTag(normalized);
+}
+
+export function leakedReasoning(text) {
+  return typeof text === 'string' && hasReasoning(normalizeReply(text));
+}
 
 export function cleanReply(text) {
-  if (typeof text !== 'string') return text;
-  const withoutThinking = text.replace(/<(thought|think|thinking)>[\s\S]*?<\/\1>/gi, '').replace(/^\s*<(thought|think|thinking)>[\s\S]*$/i, '');
-  return stripTimeTag(unwrapArray(withoutThinking).trim());
+  return typeof text === 'string' ? stripTimeTag(normalizeReply(text)) : text;
 }

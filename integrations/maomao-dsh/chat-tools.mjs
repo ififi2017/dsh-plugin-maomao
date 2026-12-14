@@ -1,4 +1,5 @@
 // Capabilities are leased to one admitted conversation turn. Never expose transport targets or credentials.
+import { checkedReply } from './reply-cleanup.mjs';
 import { browserUrl } from './browser-network.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { loadPublicImage, readPublicProject, projectRequest, pageResources } from './project-resources.mjs';
@@ -56,6 +57,7 @@ export function openChatTools({ current, signal, image, voice, web, browser, has
   resourceImage = loadPublicImage, resourceProject = readPublicProject, learnProject, say = null }) {
   let active = true;
   let mediaUsed = false;
+  let deliveryAttempted = false;
   let webCalls = 0;
   let browserCalls = 0;
   let projectCalls = 0;
@@ -77,6 +79,17 @@ export function openChatTools({ current, signal, image, voice, web, browser, has
           ...(attachment ? [{ type: 'image', attachment }] : [])] },
       execute: async (args, exec, sessionId) => {
         if (exec.agent?.id !== sessionId || !available() || exec.signal?.aborted) return result('denied');
+        // Check both user-facing strings before a claim, opener, or synthesis. A
+        // rejected call leaves the media budget available for corrected arguments.
+        if (media && args) {
+          args = { ...args };
+          for (const field of name === 'maomao_speak' ? ['say_first', 'text'] : ['say_first']) {
+            if (typeof args[field] !== 'string') continue;
+            const line = checkedReply(args[field]);
+            if (line === null) return result('denied', JSON.stringify({ reason: '只写可发送的正文，不要复述内部资料或分析。' }));
+            args[field] = line;
+          }
+        }
         const checked = validate(args ?? {});
         if (checked !== true) {
           log('info', 'tool', `${name} 参数被拒`, { args, checked });
@@ -92,11 +105,12 @@ export function openChatTools({ current, signal, image, voice, web, browser, has
           if (media && !await claim()) value = result('limit');
           else if (!available() || deadline.aborted) value = result('cancelled');
           else {
+            if (media) deliveryAttempted = true;
             // An optional line said before the media is made (drawing can take a while).
             if (media && say && typeof args.say_first === 'string' && args.say_first.trim()) {
               await say(args.say_first.trim(), deadline).catch((error) => log('info', 'tool', `${name} 的开场白没发出`, error?.message ?? String(error)));
             }
-            value = await run(args, deadline, exec, sessionId);
+            value = available() && !deadline.aborted ? await run(args, deadline, exec, sessionId) : result('cancelled');
           }
         } catch (error) {
           value = !available() || exec.signal?.aborted ? result('cancelled')
@@ -222,7 +236,8 @@ export function openChatTools({ current, signal, image, voice, web, browser, has
         || invalid('snapshot 用最近一次浏览返回的 ID，link 为 1–30 的链接编号。'));
     addBrowser('screenshot', 'Inspect a screenshot of the current public page when visible layout or diagrams matter. Requires an image-capable chat model. Does not send the screenshot as a chat message.', {}, [], args => !Object.keys(args).length || invalid('这个操作不需要参数。'));
   }
-  return { names: definitions.map((row) => row.name), outcome: () => outcome, transcript: () => transcript, learningOutcomes: () => outcomes,
+  return { names: definitions.map((row) => row.name), deliveryAttempted: () => deliveryAttempted,
+    outcome: () => outcome, transcript: () => transcript, learningOutcomes: () => outcomes,
     bind(sessionId, tools) {
       const disposers = [];
       try {

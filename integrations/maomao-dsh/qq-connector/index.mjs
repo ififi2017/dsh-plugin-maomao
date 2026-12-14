@@ -9,6 +9,7 @@ import { apiError, log } from '../debug-log.mjs';
 import { applyPendingImport, directoryRoots } from '../backup.mjs';
 
 import { HarnessConversation } from './harness.mjs';
+import { replyResult } from '../reply-turn.mjs';
 import { QqGroupTools } from './group-tools.mjs';
 import { openChatTools } from '../chat-tools.mjs';
 import { openStickerTools } from '../sticker-tools.mjs';
@@ -452,6 +453,15 @@ export class MaomaoQqConnector {
     return this.#replyCheck.start(route);
   }
 
+  async #ask(envelope, options) {
+    // Injected text-only harnesses retain their ask() contract.
+    const result = this.#harness.askResult ? await this.#harness.askResult(envelope, options)
+      : replyResult(await this.#harness.ask(envelope, options) ?? '');
+    const mediaSent = options.chatTools?.outcome() === 'sent';
+    this.#diagnostics.model = { outcome: result.status === 'empty' && mediaSent ? 'ok' : result.status, at: Date.now() };
+    return result;
+  }
+
   #greetAfterPairing(envelope) {
     const profile = channelPersona(this.#ctx, personaTarget(envelope));
     const bot = this.#bot;
@@ -464,10 +474,9 @@ export class MaomaoQqConnector {
         && this.#state.panelAllowed(envelope.botId, envelope.scope, envelope.chatId);
       if (!current()) return;
       const owner = this.#isOwner(envelope);
-      const reply = await this.#harness.ask({ ...envelope,
+      const { text: reply } = await this.#ask({ ...envelope,
         text: pairingGreeting({ group: envelope.scope === 'group', owner }), attachments: [], quotedImages: [],
-      }, { profile, owner, models: this.#ctx.get?.('maomaoModels'), signal });
-      this.#diagnostics.model = { outcome: reply ? 'ok' : 'empty', at: Date.now() };
+      }, { profile, owner, models: this.#ctx.get?.('maomaoModels'), current, signal });
       if (!reply || !current()) return;
       await this.respond(envelope.receiptKey, parseChoiceReply(reply).text, { current, limit: 1 });
     });
@@ -749,7 +758,8 @@ export class MaomaoQqConnector {
       const turnStart = Date.now();
       const profile = channelPersona(this.#ctx, personaTarget(envelope));
       if (envelope.receivedAt < profile.changedAt || (choiceProfile && choiceProfile !== profile.token)) return;
-      const current = () => !this.#stopped && this.#allowed(envelope) && profile.current()
+      const signal = AbortSignal.any([this.#abort.signal, AbortSignal.timeout(120_000)]);
+      const current = () => !signal.aborted && !this.#stopped && this.#allowed(envelope) && profile.current()
         && (!peerCurrent || peerCurrent())
         && (!passive || this.#shadow?.isLatest(envelope) === true);
       if (!current()) return;
@@ -777,7 +787,6 @@ export class MaomaoQqConnector {
       const visionSource = quoted ? { ...source, attachments: [attachment] } : source;
       const models = this.#ctx.get?.('maomaoModels');
       const visionChoice = models?.mediaChoice?.('vision');
-      const signal = AbortSignal.any([this.#abort.signal, AbortSignal.timeout(120_000)]);
       let images = test || peerTurn ? [] : await this.loadImages(source.receiptKey);
       const earlierImages = recentImages.length > 1
         ? (await Promise.all(recentImages.slice(0, -1).map((item) => this.loadImages(item.receiptKey)))).flat()
@@ -821,8 +830,9 @@ export class MaomaoQqConnector {
       const voiceEnabled = models?.mediaChoice?.('voice')?.enabled ?? Boolean(this.#speech);
       const chatTools = test ? null : openChatTools({ current, signal, web: this.#ctx.get?.('web'), browser: this.#ctx.get?.('maomaoBrowser'),
         // A line said before the media (e.g. while drawing); the model decides whether to use it.
-        say: peerTurn ? null : async (line) => {
-          if (!(await this.respond(envelope.receiptKey, line, { current, limit: 1 })).length) throw new Error('say_first_not_sent');
+        say: peerTurn ? null : async (line, deadline) => {
+          const sent = await this.respond(envelope.receiptKey, line, { current: () => !deadline.aborted && current(), limit: 1 });
+          if (!sent.length) throw new Error('say_first_not_sent');
         },
         learnProject: (data) => learning?.research(data),
         hasReference: !peerTurn && !quoted && source.senderId === envelope.senderId && Boolean(reference),
@@ -879,7 +889,8 @@ export class MaomaoQqConnector {
       log('info', 'qq', `${envelope.scope === 'group' ? '群' : '私聊'}回合${peerTurn ? '（接机器人）' : passive ? '（主动接话）' : ''}`,
         { chat: envelope.chatId.slice(-6), text: (peerTurn?.text ?? envelope.text).slice(0, 200), images: images.length, directVision, form: replyForm ?? peerTurn?.form ?? null, choices });
       if (!test && !peerTurn && envelope.scope === 'c2c') void this.#typing(envelope);
-      const reply = await this.#harness.ask(envelope, {
+      const result = await this.#ask(envelope, {
+        current,
         replyForm,
         aside,
         selfName: envelope.scope === 'group' ? this.#groupSelfName(envelope.chatId) : '',
@@ -906,16 +917,17 @@ export class MaomaoQqConnector {
         owner: !peerTurn && this.#isOwner(envelope),
         models,
         signal,
-      }).then((reply) => {
-        this.#diagnostics.model = { outcome: reply || chatTools?.outcome() === 'sent' ? 'ok' : 'empty', at: Date.now() };
-        return reply;
       }).catch((error) => {
         test?.('model_failed');
         this.#diagnostics.model = { outcome: 'failed', at: Date.now() };
         apiError('qq-model', error?.code ?? error?.name ?? 'error', 'QQ 对话模型调用失败', errorLabel(error));
         throw error;
       });
-      const { text: answer, options } = parseChoiceReply(reply ?? '');
+      if (result.status !== 'ok' && result.status !== 'empty') {
+        test?.(result.status === 'blocked' ? 'model_blocked' : 'interrupted');
+        return;
+      }
+      const { text: answer, options } = parseChoiceReply(result.text);
       if (['sent', 'uncertain'].includes(chatTools?.outcome())) {
         // The model may add a line after the image or voice; it decides, and an empty reply is fine.
         const after = answer && current()

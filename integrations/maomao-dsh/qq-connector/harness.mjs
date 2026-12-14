@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { TimeTags } from '../time-tags.mjs';
 import { MoodBook } from '../mood.mjs';
-import { cleanReply, leakedReasoning, REPLY_RETRY } from '../reply-cleanup.mjs';
+import { replyResult, runReplyTurn } from '../reply-turn.mjs';
 import { mountChannelPersona, turnReference, PICTURE_REPLY } from '../personas.mjs';
 import { refersToImage } from './inbound.mjs';
 import { choiceGuidance } from '../choices.mjs';
@@ -27,18 +26,7 @@ export function passiveForm(form, stickers) {
   return '通常一两句短话就够；';
 }
 
-export function finalAssistantText(records) {
-  for (const record of records ?? []) {
-    const event = record?.event;
-    if (event?.type !== 'assistant/message') continue;
-    const content = event.data?.message?.content;
-    if (!Array.isArray(content) || content.some((part) => part?.type === 'tool-call')) continue;
-    const text = content.filter((part) => part?.type === 'text')
-      .map((part) => part.text ?? '').join('\n').trim();
-    if (text) return text;
-  }
-  return '';
-}
+export { finalAssistantText } from '../reply-turn.mjs';
 
 export class HarnessConversation {
   #controller;
@@ -90,15 +78,19 @@ export class HarnessConversation {
     return this.#sessionCreating.get(key);
   }
 
-  async ask(envelope, { replyForm = null, aside = false, selfName = '', images = [], imageDescription, referencedImage = null, ambient = [], ordinaryContext = null, passive = false, owner = false, models,
+  async ask(envelope, options) {
+    return (await this.askResult(envelope, options)).text;
+  }
+
+  async askResult(envelope, { replyForm = null, aside = false, selfName = '', images = [], imageDescription, referencedImage = null, ambient = [], ordinaryContext = null, passive = false, owner = false, models,
     voice = null, chatTools = null, stickerTools = null, groupTools = null, learning = null, profile, peerTurn = null, choices = false, recentReplies = [],
-    signal = AbortSignal.timeout(120_000) } = {}) {
+    current = () => !profile || profile.current(), signal = AbortSignal.timeout(120_000) } = {}) {
     const text = peerTurn ? '' : envelope.text.trim();
     const transcript = (peerTurn ? [] : envelope.attachments).filter((item) => item.asrText)
       .map((item) => item.asrText).join('\n').trim();
     const imageExpected = !peerTurn && (referencedImage || envelope.attachments.some((item) => item.kind === 'image'));
     if (!peerTurn && !text && !transcript && !images.length && !imageDescription) {
-      return imageExpected ? '这张图片我暂时没读取到，能再发一次吗？' : '';
+      return replyResult(imageExpected ? '这张图片我暂时没读取到，能再发一次吗？' : '');
     }
     const recent = envelope.scope === 'group' && Array.isArray(ambient) ? ambient.slice(-12) : [];
     const ambientText = recent.length
@@ -161,49 +153,16 @@ export class HarnessConversation {
     const promptText = said || images.length
       ? `${this.#timeTags.tag(`${envelope.botId}:${envelope.scope}:${envelope.chatId}`, envelope.receivedAt)} ${speakerTag ? `${speakerTag}：` : ''}${said}`.trimEnd() : '';
     const sessionId = await this.#sessionFor(envelope, profile, signal);
-    if (profile && !profile.current()) return '';
+    if (signal.aborted || !current()) return replyResult('', 'cancelled');
     await models?.useChat?.(this.#controller, sessionId);
     const closePersona = await mountChannelPersona(this.#controller, sessionId, profile, [fixedGuidance, reference].filter(Boolean).join('\n\n'));
-    const closeTools = [];
     try {
-      if (chatTools?.names.length || groupTools || learning || stickerTools) {
-        const resolved = await Promise.resolve().then(() => this.#controller.resolveAgent(sessionId)).catch(() => null);
-        const tools = resolved?.agent?.ctx.get('tools');
-        if (tools && chatTools?.names.length) closeTools.push(chatTools.bind(sessionId, tools));
-        if (tools && groupTools) closeTools.push(groupTools.bind(sessionId, tools));
-        if (tools && learning) closeTools.push(learning.bind(sessionId, tools));
-        if (tools && stickerTools) closeTools.push(stickerTools.bind(sessionId, tools));
-      }
-      if (profile && !profile.current()) return '';
       const content = [...(promptText ? [{ type: 'text', text: promptText }] : []), ...images];
-      let first = await this.#prompt(sessionId, content, signal);
+      const result = await runReplyTurn({ controller: this.#controller, sessionId, channel: 'qq', content,
+        signal, current, chatTools, groupTools, learning, stickerTools });
       await this.#state.noteSessionTurn?.(envelope.botId, envelope.scope, envelope.chatId, sessionId)?.catch?.(() => undefined);
-      // A reply with the model's planning written into it is never sent: ask once for just the
-      // line, and stay quiet if that leaks too.
-      if (leakedReasoning(first.text)) {
-        log('warn', 'qq', '回复里混进了分析过程，已拦下重写', { chat: envelope.chatId.slice(-6), length: first.text.length });
-        first = await this.#prompt(sessionId, [{ type: 'text', text: REPLY_RETRY }], signal);
-        if (leakedReasoning(first.text)) {
-          log('warn', 'qq', '重写后仍有分析过程，这次不回复', { chat: envelope.chatId.slice(-6), length: first.text.length });
-          first = { ...first, text: '' };
-        }
-      }
-      const reply = cleanReply(first.text);
-      this.#mood.noteLine(moodKey, reply);
-      return reply;
-    } finally {
-      try { await Promise.allSettled(closeTools.map(async (close) => close?.())); } finally { closePersona(); }
-    }
-  }
-
-  async #prompt(sessionId, content, signal) {
-    const { cursor: afterSeq } = await this.#controller.state({ sessionId }, signal);
-    await this.#controller.prompt({ sessionId, requestId: `qq-${randomUUID()}`, mode: 'queue', content }, signal);
-    while (true) {
-      signal.throwIfAborted();
-      const result = await this.#controller.wait({ sessionId, afterSeq, timeoutMs: 30_000, maxMessages: 8 }, signal);
-      if (result.reason === 'timeout') continue;
-      return { reason: result.reason, text: result.reason === 'input-required' ? '' : finalAssistantText(result.output?.records) };
-    }
+      if (result.text) this.#mood.noteLine(moodKey, result.text);
+      return result;
+    } finally { closePersona(); }
   }
 }

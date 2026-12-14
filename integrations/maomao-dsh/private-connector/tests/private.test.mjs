@@ -512,6 +512,9 @@ test('scheduled check-ins are written by the chat model, may be declined, and fa
     assert.equal(situation.hoursSinceOwnerLastSpoke, 2);
     reply = '{"send":false}';
     assert.deepEqual(await live.runScheduled({ preview: true }), { status: 'unavailable', reason: 'declined' });
+    reply = JSON.stringify({ send: true, text: '分析：我应该先考虑用户的需求。' });
+    assert.deepEqual(await live.runScheduled(), { status: 'unavailable' });
+    assert.equal(sends.length, 1);
     reply = '{"send":true,"text":"看看这个 https://example.com"}';
     assert.equal((await live.runScheduled({ preview: true })).text, '猫猫在窗边伸了个懒腰。等你有空再聊喵。');
     reply = null;

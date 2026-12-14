@@ -223,3 +223,33 @@ test('an optional say_first line goes out before the media is made, and a bad on
   assert.equal((await quiet.run('maomao_speak', { text: '晚安。', say_first: '来了' })).status, 'sent', 'a failed opener never blocks the media');
   quiet.close();
 });
+
+test('check the opener and spoken text before any side effect, without inspecting image descriptions', async () => {
+  const calls = [];
+  const t = bind({
+    claim: () => { calls.push('claim'); return true; },
+    say: async line => calls.push(line),
+    voice: async line => { calls.push(line); return 'sent'; },
+    image: async () => { calls.push('image'); return 'sent'; },
+  });
+  const unsafe = '分析：\n我应该用简短的语气回应用户。';
+  assert.equal((await t.run('maomao_speak', { text: unsafe, say_first: '开场' })).status, 'denied');
+  assert.equal((await t.run('maomao_speak', { text: '安全', say_first: unsafe })).status, 'denied');
+  assert.equal((await t.run('maomao_generate_image', { ...imageArgs, say_first: unsafe })).status, 'denied');
+  assert.deepEqual(calls, []);
+  assert.equal(t.turn.deliveryAttempted(), false);
+  assert.equal((await t.run('maomao_generate_image', { ...imageArgs, prompt: unsafe, say_first: 'Thinking in Java' })).status, 'sent');
+  assert.deepEqual(calls, ['claim', 'Thinking in Java', 'image']);
+  await t.close();
+});
+
+test('a delivery attempt is recorded before the opener or voice can fail', async () => {
+  const attempts = [];
+  const t = bind({
+    say: async () => { attempts.push(t.turn.deliveryAttempted()); throw new Error('synthetic opener failure'); },
+    voice: async () => { attempts.push(t.turn.deliveryAttempted()); throw new Error('synthetic voice failure'); },
+  });
+  assert.equal((await t.run('maomao_speak', { text: '晚安', say_first: '等一下' })).status, 'unavailable');
+  assert.deepEqual(attempts, [true, true]);
+  await t.close();
+});
