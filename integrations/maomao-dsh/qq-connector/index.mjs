@@ -207,8 +207,14 @@ export class MaomaoQqConnector {
     const bot = this.#botFactory({ appId, appSecret, accountId: appId, transport: 'websocket', sessionPersistence });
     this.#bot = bot;
     bot.use?.(contentSanitizer({ stripBotMention: true, parseFaceTags: true }));
-    bot.on('ready', () => { this.#ready = true; this.#lastError = ''; });
-    bot.on('resumed', () => { this.#ready = true; this.#lastError = ''; });
+    for (const event of ['ready', 'resumed']) {
+      bot.on(event, () => {
+        if (this.#stopped || this.#bot !== bot) return;
+        this.#ready = true;
+        this.#lastError = '';
+        log('info', 'qq', event === 'ready' ? 'QQ 网关已连接' : 'QQ 网关会话已恢复');
+      });
+    }
     bot.on('message', (_context, message) => {
       void this.accept(message).catch((error) => this.#logger.error?.('QQ inbound failed:', errorLabel(error)));
     });

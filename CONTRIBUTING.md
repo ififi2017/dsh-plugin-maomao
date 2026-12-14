@@ -23,10 +23,18 @@ npm ci --ignore-scripts
 npm test
 npm run pack:release
 export DSH_HOME="$(mktemp -d)"
-dsh plugin --profile web add ./maomao-dsh-panel-0.2.30.tgz
+dsh plugin --profile web add ./maomao-dsh-panel-0.2.31.tgz
 dsh --profile web --dump-config
 dsh web --host 127.0.0.1
 ```
+
+使用 DSH `0.3.0-rc.1` 的 CLI 安装目录和已打包的插件，可以自动验证宿主兼容性。请确保 PATH 中有 pnpm。
+
+```sh
+npm run test:dsh -- /path/to/node_modules/@deepseek-ai/dsh/lib/bin.js ./maomao-dsh-panel-0.2.31.tgz
+```
+
+脚本在临时目录中安装插件并启动仅监听本机的 Web 服务。它用本地模拟模型检查四个预设，再用模拟 QQ 传输验证群消息回复与去重，结束后清理临时目录。Cordis、`dsh-llm` 和 `dsh-typert-protocol` 由宿主提供，pnpm 单独检查 profile 时可能提示这三个 peer 缺失。开发依赖保留 0.2 版接口，避免在用户的 profile 里额外安装一套旧运行时。
 
 调整渠道和记忆时，优先测试错误 Bot、未授权会话、解绑后重试，以及不同群之间的隔离。改 UI 时同时验证空配置和已有绑定。新增渠道或模型可从现有连接器与适配器的结构开始。
 

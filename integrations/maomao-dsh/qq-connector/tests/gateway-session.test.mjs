@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { DebugLog, debugLog, installLog } from '../../debug-log.mjs';
 import { GatewaySessionFile, gatewaySessionPath } from '../gateway-session.mjs';
 import { MaomaoQqConnector } from '../index.mjs';
 import { qqStorageHome } from '../state.mjs';
@@ -73,4 +74,38 @@ test('connector passes account-bound gateway persistence to the Tencent SDK', as
     }
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('QQ gateway reports ready and resumed without recording the SDK payload or accepting stale events', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'maomao-gateway-status-'));
+  const previous = debugLog();
+  const debug = installLog(new DebugLog(root));
+  const callbacks = new Map();
+  const running = Promise.withResolvers();
+  const bot = { use() {}, on: (event, fn) => callbacks.set(event, fn),
+    start: () => running.promise, stop: running.resolve };
+  const connector = new MaomaoQqConnector({ sessionController: {}, logger: { warn() {} } },
+    { statePath: join(root, 'state.json'), gatewaySession: { enabled: false } },
+    { botFactory: () => bot, managedCredential: { appId: 'fixture', secret: 'fixture' } });
+  t.after(async () => {
+    if (connector.status().running) await connector.stop();
+    installLog(previous);
+    debug.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await connector.start();
+  assert.equal(connector.status().ready, false);
+  callbacks.get('ready')({ sessionId: 'synthetic-session' });
+  assert.equal(connector.status().ready, true);
+  callbacks.get('error')(new Error('offline'));
+  assert.equal(connector.status().ready, false);
+  callbacks.get('resumed')({ sessionId: 'synthetic-session' });
+  assert.equal(connector.status().ready, true);
+  assert.equal(connector.status().lastError, '');
+  await connector.stop();
+  callbacks.get('ready')();
+  assert.equal(connector.status().ready, false);
+  const entries = debug.read({ source: 'qq' });
+  assert.deepEqual(entries.map(row => row.event), ['QQ 网关已连接', 'QQ 网关会话已恢复']);
+  assert.ok(entries.every(row => row.detail === ''));
 });
