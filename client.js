@@ -746,6 +746,7 @@ window.__ModuleLoader__.load({
     function ChatModels({ invoke, drafts }) {
       const [catalog, setCatalog] = useState(null);
       const [draftChoice, setChoice, clearChoice] = useDraft(drafts, 'models:chat');
+      const [draftEffort, setEffort, clearEffort] = useDraft(drafts, 'models:chat-effort');
       const [busy, setBusy] = useState(false);
       const [result, setResult] = useState(null);
       const key = (model) => JSON.stringify([model.provider, model.model]);
@@ -762,7 +763,7 @@ window.__ModuleLoader__.load({
       async function submit(action) {
         const selected = catalog.choices.find((model) => key(model) === choice);
         if (choice && !selected) return;
-        const selection = selected ? { provider: selected.provider, model: selected.model } : { inherit: true };
+        const selection = selected ? { provider: selected.provider, model: selected.model, ...(effort ? { reasoningEffort: effort } : {}) } : { inherit: true };
         setBusy(true);
         setResult(null);
         try {
@@ -771,6 +772,7 @@ window.__ModuleLoader__.load({
           if (next.status === 'saved') {
             setCatalog((previous) => ({ ...previous, saved: selection }));
             clearChoice();
+            clearEffort();
           }
         } catch { setResult({ status: action === 'test' ? 'test_failed' : 'save_failed' }); }
         finally { setBusy(false); }
@@ -781,22 +783,33 @@ window.__ModuleLoader__.load({
       const groups = Map.groupBy(catalog?.choices ?? [], (model) => model.provider);
       const savedChoice = catalog?.saved && !catalog.saved.inherit ? key(catalog.saved) : '';
       const choice = draftChoice ?? savedChoice;
+      const chosen = catalog?.choices.find((model) => key(model) === choice);
+      const savedEffort = savedChoice && catalog.saved.reasoningEffort ? catalog.saved.reasoningEffort : '';
+      // '' is the model's own default thinking level.
+      const effort = chosen?.efforts ? draftEffort ?? (choice === savedChoice ? savedEffort : '') : '';
+      const effortName = (model, id) => model?.efforts?.find((item) => item.id === id)?.name ?? id;
+      const dirty = choice !== savedChoice || effort !== savedEffort;
       return h('section', { style: { ...sectionStyle, display: 'grid', gap: 9, fontSize: type.body } },
         h('h3', { style: { margin: 0 } }, '对话模型 · 基础聊天'),
         h('p', { style: { margin: 0 } }, '渠道文字聊天只需要一个可用的对话模型。默认跟随 DSH，也可以为猫猫单独选择。'),
         catalog && h('p', { style: { margin: 0 } }, catalog.saved && !catalog.saved.inherit
-          ? `已保存：${catalog.saved.provider} / ${catalog.saved.model}`
+          ? `已保存：${catalog.saved.provider} / ${catalog.saved.model}${catalog.saved.reasoningEffort
+            ? ` · 思考程度：${effortName(catalog.choices.find((model) => key(model) === savedChoice), catalog.saved.reasoningEffort)}` : ''}`
           : catalog.default ? `当前跟随 DSH：${catalog.default.model}` : 'DSH 暂无可用默认模型，请先到 DSH 的「设置 → 模型」添加。'),
         catalog ? h('div', { style: lineStyle },
           h('select', { 'aria-label': '猫猫对话模型', style: inputStyle, value: choice, disabled: busy,
-            onChange: (event) => { setChoice(event.target.value === savedChoice ? undefined : event.target.value); setResult(null); } },
+            onChange: (event) => { setChoice(event.target.value === savedChoice ? undefined : event.target.value); clearEffort(); setResult(null); } },
           h('option', { value: '' }, catalog.default ? `跟随 DSH（${catalog.default.model}）` : '跟随 DSH 默认模型'),
           choice && !catalog.choices.some((model) => key(model) === choice) &&
             h('option', { value: choice }, '先前选择的模型当前不可用'),
           [...groups].map(([provider, models]) => h('optgroup', { key: provider, label: mediaProviders[provider] ?? provider },
             models.map((model) => h('option', { key: key(model), value: key(model) }, model.name))))),
+          chosen?.efforts && h('select', { 'aria-label': '思考程度', style: inputStyle, value: effort, disabled: busy,
+            onChange: (event) => { setEffort(choice === savedChoice && event.target.value === savedEffort ? undefined : event.target.value); setResult(null); } },
+          h('option', { value: '' }, `思考程度：模型默认${chosen.defaultEffort ? `（${effortName(chosen, chosen.defaultEffort)}）` : ''}`),
+          chosen.efforts.map((item) => h('option', { key: item.id, value: item.id }, `思考程度：${item.name}`))),
           button('测试对话模型', () => submit('test'), busy || (!choice && !catalog.default)),
-          saveControl('保存对话模型', () => submit('save'), busy || !catalog.available || (!choice && !catalog.default) || choice === savedChoice, choice !== savedChoice))
+          saveControl('保存对话模型', () => submit('save'), busy || !catalog.available || (!choice && !catalog.default) || !dirty, dirty))
           : !result && h('p', { role: 'status', style: { margin: 0 } }, '正在读取 Harness 模型目录…'),
         busy && h('p', { role: 'status', style: { margin: 0 } }, '正在处理模型设置…'),
         result && h('p', { role: 'status', style: { margin: 0, overflowWrap: 'anywhere' } },

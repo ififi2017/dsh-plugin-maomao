@@ -64,3 +64,35 @@ test('the chat model list reads the DSH 0.3 catalog and still reads the 0.2 one'
   assert.deepEqual(failed.choices, []);
   assert.deepEqual(failed.default, catalog.default);
 });
+
+test('a chat model can be saved with a thinking level, which reaches the test call and the chat session', async () => {
+  const catalog = { default: { provider: 'google', model: 'gemini-3.8-flash' }, routableProviders: ['openai'], failures: [],
+    groups: [{ id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra',
+      reasoning: { efforts: [{ id: 'low', name: '轻度' }, { id: 'high', name: '深度' }], defaultEffort: 'high' } }] }] };
+  const entry = { options: { id: 'maomao-dsh-models', config: {} } };
+  const calls = [];
+  const services = {
+    modelController: { catalog: async () => catalog },
+    configEditor: { entries: () => [entry], async edit(row, change) { row.options.config = change(row.options.config); } },
+    llm: { async prepareCall(config) { calls.push(config); return { config, inputModalities: ['text'], async *stream() {
+      yield { type: 'text-delta', text: '喵。' }; yield { type: 'finish', reason: { kind: 'stop' } }; } }; } },
+  };
+  const ctx = { get: (name) => services[name], provide: (name, value) => { services[name] = value; } };
+  const listed = await manageChatModel(ctx, { action: 'list' });
+  assert.deepEqual(listed.choices[0].efforts, [{ id: 'low', name: '轻度' }, { id: 'high', name: '深度' }]);
+  assert.equal(listed.choices[0].defaultEffort, 'high');
+
+  const chosen = { provider: 'openai', model: 'gpt-6.2-astra', reasoningEffort: 'low' };
+  const signal = new AbortController().signal;
+  assert.equal((await manageChatModel(ctx, { action: 'test', selection: chosen }, signal)).status, 'tested');
+  assert.equal(calls[0].reasoningEffort, 'low');
+  assert.deepEqual(await manageChatModel(ctx, { action: 'save', selection: chosen }, signal), { status: 'saved' });
+  assert.deepEqual(entry.options.config.chat, chosen);
+
+  apply(ctx, entry.options.config);
+  const selected = [];
+  const controller = { resolveAgent: async () => ({ agent: { model: { select: (value) => selected.push(value) } } }) };
+  await services.maomaoModels.useChat(controller, 'session');
+  assert.deepEqual(selected, [chosen]);
+  assert.deepEqual((await manageChatModel(ctx, { action: 'list' })).saved, chosen);
+});
