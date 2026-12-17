@@ -26,8 +26,16 @@ export function apply(ctx, config = {}) {
   }));
 }
 
+// DSH 0.3 moved the model catalog from the Session controller to the `models` namespace
+// (modelController.catalog()); 0.2 still has sessionController.modelCatalog().
+async function modelCatalog(ctx) {
+  const models = ctx.get('modelController');
+  if (typeof models?.catalog === 'function') return models.catalog();
+  return ctx.get('sessionController')?.modelCatalog?.();
+}
+
 export async function chatModels(ctx) {
-  const catalog = await ctx.get('sessionController')?.modelCatalog?.();
+  const catalog = await modelCatalog(ctx).catch(() => null);
   const editor = ctx.get('configEditor');
   return {
     available: Boolean(editor?.entries().some((row) => row.options.id === entryId)),
