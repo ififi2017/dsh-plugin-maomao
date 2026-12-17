@@ -1,7 +1,7 @@
 // Run against a packed plugin and a DSH CLI installation, never the desktop profile.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,6 +17,22 @@ const home = join(root, '.dsh');
 const profile = join(home, 'profiles/web');
 const plugin = join(profile, 'node_modules/maomao-dsh-panel');
 const load = file => import(pathToFileURL(file));
+
+// Check the packed manifest with DSH's own prerelease rules, without version exemptions.
+async function checkCompatibility() {
+  const { evaluatePluginCompatibility } = await load(fromHost.resolve('@deepseek-ai/dsh-app-boot'));
+  const manifest = JSON.parse(readFileSync(join(plugin, 'package.json'), 'utf8'));
+  for (const peer of ['@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-typert-protocol']) {
+    assert.equal(manifest.peerDependencies[peer], manifest.engines.dsh, peer);
+  }
+  for (const version of ['0.2.2-rc.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.10', '0.3.0', '0.3.1-rc.1', '0.3.9']) {
+    assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, version);
+  }
+  for (const version of ['0.2.1', '0.3.0-beta.1', '0.4.0-alpha.1', '0.4.0', '1.0.0']) {
+    assert.ok(evaluatePluginCompatibility(manifest, {}, version), version);
+  }
+  console.log('OK DSH compatibility range');
+}
 
 async function testProfile() {
   execFileSync(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', '--ignore-scripts', tarball],
@@ -43,6 +59,7 @@ async function testProfile() {
     dryRun: true
     agentPreset: maomao-qq-ordinary
 `);
+  await checkCompatibility();
   const { runProfile } = await load(join(dirname(cli), 'profile-boot.js'));
   const { createLaunchEnvironmentSnapshot } = await load(fromHost.resolve('@deepseek-ai/dsh-launch-environment'));
   const { LlmAdapter } = await load(fromHost.resolve('@deepseek-ai/dsh-llm'));

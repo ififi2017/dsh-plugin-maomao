@@ -14,22 +14,24 @@
 
 ### 1. 安装
 
-猫猫 **`0.2.31`** 支持 DSH `0.2.2-rc.1` 起的 0.2.x 版本，以及 **`0.3.0-rc.1`**。其他 0.3 版本尚未验证。请先在 DSH 的模型设置中准备一个可用的对话模型。使用外部渠道的记忆和分享功能时，还需要系统可调用的 Python 3；表情包需要 [Pillow](https://pillow.readthedocs.io/)。
+猫猫 **`0.2.32`** 保留对 DSH `0.2.2-rc.1` 起的 0.2.x 版本的支持，并接受从 `0.3.0-rc.1` 开始的 0.3.x 版本，包括后续候选版和正式版。0.4 的预发布版和正式版均不在范围内。当前安装包已在 `0.3.0-rc.2` 和 `0.3.0-rc.3` 上验证，后续版本仍需实测。
 
-桌面端打开「插件 → 安装第三方插件」，导入 `maomao-dsh-panel-0.2.31.tgz` 并按提示重启。可以按[贡献指南](CONTRIBUTING.md#本地验证)从源码打包，已发布的安装包见 [GitHub Releases](https://github.com/ififi2017/dsh-plugin-maomao/releases)。旧版 `0.2.30` 会被 DSH 0.3 的版本检查拦截。
+请先在 DSH 的模型设置中准备一个可用的对话模型。使用外部渠道的记忆和分享功能时，还需要系统可调用的 Python 3；表情包需要 [Pillow](https://pillow.readthedocs.io/)。
+
+桌面端打开「插件 → 安装第三方插件」，导入 `maomao-dsh-panel-0.2.32.tgz` 并按提示重启。可以按[贡献指南](CONTRIBUTING.md#本地验证)从源码打包，已发布的安装包见 [GitHub Releases](https://github.com/ififi2017/dsh-plugin-maomao/releases)。如果使用的是猫猫 `0.2.31`，DSH 升到 `0.3.0-rc.2` 或更高版本后需要更新插件。
 
 Web 版使用同一份本地安装包。
 
 ```sh
-dsh plugin --profile web add ./maomao-dsh-panel-0.2.31.tgz
+dsh plugin --profile web add ./maomao-dsh-panel-0.2.32.tgz
 ```
 
 在 [npm](https://www.npmjs.com/package/maomao-dsh-panel) 或 GitHub 发布对应版本后，也可以用包名或 Git 标签安装。
 
 ```sh
-dsh plugin --profile web add maomao-dsh-panel@0.2.31
+dsh plugin --profile web add maomao-dsh-panel@0.2.32
 # 或
-dsh plugin --profile web add 'github:ififi2017/dsh-plugin-maomao#v0.2.31'
+dsh plugin --profile web add 'github:ififi2017/dsh-plugin-maomao#v0.2.32'
 ```
 
 ### 2. 在 DSH 里聊天
