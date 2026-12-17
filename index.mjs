@@ -19,7 +19,7 @@ const previewReasons = new Set(['disabled', 'busy', 'offline', 'route_unverified
   'failed', 'goodnight', 'dnd', 'future_activity', 'pending', 'daily_limit', 'waiting_for_reply', 'cooldown', 'no_candidate']);
 const mediaOutcomes = new Set(['ok', 'lark_permission', 'permission', 'missing', 'rate_limit', 'http',
   'size', 'format', 'empty', 'network', 'timeout', 'unsafe_source']);
-const diagnosticOutcomes = new Set(['ok', 'empty', 'failed']);
+const diagnosticOutcomes = new Set(['ok', 'empty', 'failed', 'blocked', 'cancelled', 'input-required']);
 const initializers = [];
 
 function requireOwner(ctx) {

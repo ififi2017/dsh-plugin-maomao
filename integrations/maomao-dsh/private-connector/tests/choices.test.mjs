@@ -50,7 +50,7 @@ test('only the original private chat can consume a card once and continue the sa
     async prompt(turn) { turns.push(turn); },
     async wait() {
       const reply = turns.length === 1 ? `${text}\n${marker}${JSON.stringify(options)}` : '那咱们沿河出发。';
-      return { output: { records: [{ event: { type: 'assistant/message',
+      return { reason: 'idle', output: { records: [{ event: { type: 'assistant/message',
         data: { message: { content: [{ type: 'text', text: reply }] } },
       } }] } };
     },

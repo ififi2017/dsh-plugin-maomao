@@ -42,6 +42,7 @@ export function openStickerTools({ current, signal, images = [], operate, descri
     context: ({ guidance = true } = {}) => [guidance ? stickerGuidance : '', note, candidates.length
       ? `[本轮可查看的表情候选] ${JSON.stringify(candidates.map(({ id, image }) => (image.origin ? { id, from: image.origin } : { id })))}\n收藏${canCollect() ? '已开启' : '已关闭'}；先判断图片是否适合再收藏。看到喜欢的群友表情可以顺手存，不必等人让你“偷”。` : '']
       .filter(Boolean).join('\n'),
+    deliveryAttempted: () => sent,
     outcome: () => outcome,
     learningOutcomes: () => outcomes,
     bind(sessionId, tools) {

@@ -3,9 +3,12 @@ import { mediaRuntime } from './model-media.mjs';
 const entryId = 'maomao-dsh-models';
 const identifier = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(value);
 
+const effortId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(value);
+
+// A provider/model route, with the thinking level the model was chosen with (when it has one).
 function selection(value) {
   if (!identifier(value?.provider) || !identifier(value?.model)) return null;
-  return { provider: value.provider, model: value.model };
+  return { provider: value.provider, model: value.model, ...(effortId(value.reasoningEffort) ? { reasoningEffort: value.reasoningEffort } : {}) };
 }
 
 export function apply(ctx, config = {}) {
@@ -26,8 +29,16 @@ export function apply(ctx, config = {}) {
   }));
 }
 
+// DSH 0.3 moved the model catalog from the Session controller to the `models` namespace
+// (modelController.catalog()); 0.2 still has sessionController.modelCatalog().
+async function modelCatalog(ctx) {
+  const models = ctx.get('modelController');
+  if (typeof models?.catalog === 'function') return models.catalog();
+  return ctx.get('sessionController')?.modelCatalog?.();
+}
+
 export async function chatModels(ctx) {
-  const catalog = await ctx.get('sessionController')?.modelCatalog?.();
+  const catalog = await modelCatalog(ctx).catch(() => null);
   const editor = ctx.get('configEditor');
   return {
     available: Boolean(editor?.entries().some((row) => row.options.id === entryId)),
@@ -35,7 +46,11 @@ export async function chatModels(ctx) {
     default: selection(catalog?.default ?? ctx.get('agentDefaultModel')?.currentSelection?.()),
     choices: (catalog?.groups ?? []).flatMap((group) => group.models.flatMap((model) => {
       const route = selection({ provider: group.id, model: model.id });
-      return route ? [{ ...route, name: String(model.name || model.id).slice(0, 130) }] : [];
+      if (!route) return [];
+      const efforts = (model.reasoning?.efforts ?? []).filter((effort) => effortId(effort?.id))
+        .map((effort) => ({ id: effort.id, name: String(effort.name || effort.id).slice(0, 40) }));
+      return [{ ...route, name: String(model.name || model.id).slice(0, 130),
+        ...(efforts.length ? { efforts, defaultEffort: effortId(model.reasoning.defaultEffort) ? model.reasoning.defaultEffort : undefined } : {}) }];
     })),
   };
 }
